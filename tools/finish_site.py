@@ -18,6 +18,8 @@ for name in ("game.tar.gz", "game.apk"):
 # The game's own icon (her lotus pocket watch, drawn by make_icon() in main.py) instead of pygbag's.
 TOOLS = os.path.join(ROOT, "tools")
 shutil.copy2(os.path.join(TOOLS, "icon-64.png"), os.path.join(DOCS, "favicon.png"))
+# A new file name too: browsers keep an old favicon for a long time under the same name.
+shutil.copy2(os.path.join(TOOLS, "icon-64.png"), os.path.join(DOCS, "the-one-icon.png"))
 shutil.copy2(os.path.join(TOOLS, "icon-192.png"), os.path.join(DOCS, "icon-192.png"))
 
 page = open(os.path.join(BUILD, "index.html"), encoding="utf-8").read()
@@ -36,7 +38,7 @@ if "Keep the game at 16:9" not in page:
 page = page.replace('<html lang="en-us">', '<html lang="vi">', 1)
 page = page.replace(
     '<link rel="icon" type="image/png" href="favicon.png" sizes="16x16">',
-    '<link rel="icon" type="image/png" href="favicon.png" sizes="64x64">\n'
+    '<link rel="icon" type="image/png" href="the-one-icon.png?v=2" sizes="64x64">\n'
     '    <link rel="apple-touch-icon" href="icon-192.png">',
     1,
 )
