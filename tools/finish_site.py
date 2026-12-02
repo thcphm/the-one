@@ -42,6 +42,13 @@ page = page.replace(
     '    <link rel="apple-touch-icon" href="icon-192.png">',
     1,
 )
+# Browsers keep game.tar.gz in their cache: name each build by its content so an update reaches players.
+import hashlib  # noqa: E402
+
+with open(os.path.join(DOCS, "game.tar.gz"), "rb") as f:
+    version = hashlib.md5(f.read()).hexdigest()[:10]
+page = page.replace('platform.fopen("game.tar.gz", "rb")', 'platform.fopen("game.tar.gz?v=%s", "rb")' % version, 1)
 open(os.path.join(DOCS, "index.html"), "w", encoding="utf-8", newline="").write(page)
+print("archive version", version)
 open(os.path.join(DOCS, ".nojekyll"), "w").close()
 print("docs ready:", sorted(os.listdir(DOCS)))
