@@ -154,9 +154,16 @@ class Audio:
         self.want = None
         self.playing = None
         self.rain_on = False
+        # Browser: Python runs on the page's main thread and a frame can take longer than 1024 samples
+        # (23 ms), which leaves gaps in the sound you hear as crackling. 4096 samples (93 ms) covers
+        # slow frames. pygame.init() has already opened the mixer, so close it and open it again.
+        import web as WEB
+        chunk = 4096 if WEB.IS_WEB else 1024
         try:
-            pygame.mixer.pre_init(OUT_RATE, -16, 2, 1024)
-            pygame.mixer.init(OUT_RATE, -16, 2, 1024)
+            if WEB.IS_WEB and pygame.mixer.get_init():
+                pygame.mixer.quit()
+            pygame.mixer.pre_init(OUT_RATE, -16, 2, chunk)
+            pygame.mixer.init(OUT_RATE, -16, 2, chunk)
             pygame.mixer.set_num_channels(20)
             pygame.mixer.set_reserved(2)
             self.music_ch = pygame.mixer.Channel(0)
@@ -164,7 +171,6 @@ class Audio:
             self.ok = True
         except pygame.error:
             return
-        import web as WEB
         if WEB.IS_WEB:  # browser: sounds were rendered ahead of time (tools/export_audio.py)
             self.sfx, self.rain_snd, self.tracks = WEB.load_sounds(pygame)
             return
