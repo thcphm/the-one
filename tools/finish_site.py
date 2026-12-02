@@ -1,0 +1,35 @@
+"""Copy the pygbag build into docs/ (the published site) and adjust its page.
+
+    python -m pygbag --build --app_name the-one --title "THE ONE" --package the-one.thcphm game
+    python tools/finish_site.py
+
+docs/music/ (the four song videos) is kept as it is.
+"""
+import os
+import shutil
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+BUILD = os.path.join(ROOT, "game", "build", "web")
+DOCS = os.path.join(ROOT, "docs")
+
+os.makedirs(DOCS, exist_ok=True)
+for name in ("game.tar.gz", "game.apk", "favicon.png"):
+    shutil.copy2(os.path.join(BUILD, name), os.path.join(DOCS, name))
+
+page = open(os.path.join(BUILD, "index.html"), encoding="utf-8").read()
+style = """<style>
+  /* Keep the game at 16:9 and as large as the window allows; pixel art stays sharp. */
+  html, body { background: #0d0b10 !important; }
+  canvas.emscripten#canvas {
+    width: min(100vw, 177.78vh) !important;
+    height: min(56.25vw, 100vh) !important;
+    image-rendering: pixelated;
+  }
+</style>
+"""
+if "Keep the game at 16:9" not in page:
+    page = page.replace("</head>", style + "</head>", 1)
+page = page.replace('<html lang="en-us">', '<html lang="vi">', 1)
+open(os.path.join(DOCS, "index.html"), "w", encoding="utf-8", newline="").write(page)
+open(os.path.join(DOCS, ".nojekyll"), "w").close()
+print("docs ready:", sorted(os.listdir(DOCS)))

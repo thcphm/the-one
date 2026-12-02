@@ -1,0 +1,86 @@
+{
+ "sfx": {
+  "blip": [
+   "sfx_blip_0.ogg",
+   "sfx_blip_1.ogg",
+   "sfx_blip_2.ogg"
+  ],
+  "click": [
+   "sfx_click_0.ogg"
+  ],
+  "move": [
+   "sfx_move_0.ogg"
+  ],
+  "confirm": [
+   "sfx_confirm_0.ogg"
+  ],
+  "drain": [
+   "sfx_drain_0.ogg"
+  ],
+  "charge": [
+   "sfx_charge_0.ogg"
+  ],
+  "tick": [
+   "sfx_tick_0.ogg"
+  ],
+  "switch": [
+   "sfx_switch_0.ogg"
+  ],
+  "alarm": [
+   "sfx_alarm_0.ogg"
+  ],
+  "step": [
+   "sfx_step_0.ogg"
+  ],
+  "heart": [
+   "sfx_heart_0.ogg"
+  ],
+  "glitch": [
+   "sfx_glitch_0.ogg",
+   "sfx_glitch_1.ogg",
+   "sfx_glitch_2.ogg"
+  ],
+  "chime": [
+   "sfx_chime_0.ogg"
+  ],
+  "success": [
+   "sfx_success_0.ogg"
+  ],
+  "wrong": [
+   "sfx_wrong_0.ogg"
+  ],
+  "swap": [
+   "sfx_swap_0.ogg"
+  ],
+  "thud": [
+   "sfx_thud_0.ogg"
+  ],
+  "door": [
+   "sfx_door_0.ogg"
+  ],
+  "sparkle": [
+   "sfx_sparkle_0.ogg"
+  ],
+  "pick": [
+   "sfx_pick_0.ogg"
+  ],
+  "note": [
+   "sfx_note_0.ogg",
+   "sfx_note_1.ogg",
+   "sfx_note_2.ogg",
+   "sfx_note_3.ogg"
+  ],
+  "type": [
+   "sfx_type_0.ogg"
+  ]
+ },
+ "tracks": {
+  "title": "track_title.ogg",
+  "real": "track_real.ogg",
+  "night": "track_night.ogg",
+  "dream": "track_dream.ogg",
+  "xmas": "track_xmas.ogg",
+  "happy": "track_happy.ogg"
+ },
+ "rain": "rain.ogg"
+}

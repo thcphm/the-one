@@ -1,0 +1,3397 @@
+--- desktop/audio.py
++++ web/audio.py
+@@ -1,283 +1,287 @@
+-"""Runtime-synthesised sound: effects, rain loop and looping music tracks.
+-No audio files: every sound is generated into a pygame Sound at startup."""
+-import array
+-import math
+-import random
+-import threading
+-import pygame
+-
+-RATE = 22050
+-TAB_N = 2048
+-_SIN = [math.sin(2 * math.pi * i / TAB_N) for i in range(TAB_N)]
+-_TRI = [1 - 4 * abs(i / TAB_N - 0.5) for i in range(TAB_N)]
+-_SQR = [0.6 if i < TAB_N // 2 else -0.6 for i in range(TAB_N)]
+-_SAW = [(2 * i / TAB_N - 1) * 0.6 for i in range(TAB_N)]
+-TABLES = {'sine': _SIN, 'triangle': _TRI, 'square': _SQR, 'sawtooth': _SAW}
+-
+-
+-def mf(m):
+-    return 440 * 2 ** ((m - 69) / 12)
+-
+-
+-def add_tone(buf, start, f, d, typ='square', vol=0.2, a=0.005, slide=None):
+-    """Mix one note into float buffer `buf` starting at time `start` (seconds)."""
+-    tab = TABLES[typ]
+-    i0 = int(start * RATE)
+-    n = int(d * RATE)
+-    if i0 + n > len(buf):
+-        n = len(buf) - i0
+-    if n <= 0:
+-        return
+-    na = max(1, int(a * RATE))
+-    decay_n = max(1, n - na)
+-    k = (0.0001 / max(vol, 0.0002)) ** (1 / decay_n)
+-    ph = 0.0
+-    inc = f * TAB_N / RATE
+-    inc_k = (slide / f) ** (1 / n) if slide else 1.0
+-    env = 0.0
+-    mask = TAB_N - 1
+-    for j in range(n):
+-        if j < na:
+-            env = vol * (j + 1) / na
+-        else:
+-            env *= k
+-        buf[i0 + j] += tab[int(ph) & mask] * env
+-        ph += inc
+-        inc *= inc_k
+-
+-
+-def add_noise(buf, start, d, vol=0.2, filt='lowpass', freq=1000):
+-    i0 = int(start * RATE)
+-    n = min(int(d * RATE), len(buf) - i0)
+-    if n <= 0:
+-        return
+-    k = (0.0001 / vol) ** (1 / n)
+-    alpha = min(1.0, 2 * math.pi * freq / RATE)
+-    lp = 0.0
+-    lp2 = 0.0
+-    env = vol
+-    rnd = random.random
+-    for j in range(n):
+-        x = rnd() * 2 - 1
+-        lp += alpha * (x - lp)
+-        if filt == 'lowpass':
+-            y = lp
+-        elif filt == 'highpass':
+-            y = x - lp
+-        else:
+-            hp = x - lp
+-            lp2 += alpha * (hp - lp2)
+-            y = lp2 * 2
+-        buf[i0 + j] += y * env
+-        env *= k
+-
+-
+-OUT_RATE = 44100  # mixer runs 44.1kHz stereo (good for the song videos); synth stays 22.05kHz
+-
+-
+-def to_sound(buf, gain=1.0):
+-    mono = [int(max(-1.0, min(1.0, v * gain)) * 30000) for v in buf]
+-    out = array.array('h', bytes(8 * len(mono)))
+-    out[0::4] = array.array('h', mono)
+-    out[1::4] = array.array('h', mono)
+-    out[2::4] = array.array('h', mono)
+-    out[3::4] = array.array('h', mono)
+-    return pygame.mixer.Sound(buffer=out.tobytes())
+-
+-
+-def new_buf(sec):
+-    return array.array('f', bytes(4 * int(sec * RATE)))
+-
+-
+-# ---------------- music ----------------
+-TRACKS = {
+-    'title': dict(bpm=70, pad='sine', padVol=0.07, arp=[0, 2, 4, 6], arpVol=0.03, bars=[
+-        dict(c=[53, 57, 60, 64]), dict(c=[48, 52, 55, 59]), dict(c=[50, 53, 57, 60]), dict(c=[52, 55, 59, 62])]),
+-    'real': dict(bpm=66, pad='triangle', padVol=0.07, arp=[0, 3, 6], arpVol=0.035, bars=[
+-        dict(c=[57, 60, 64]), dict(c=[52, 55, 59]), dict(c=[53, 57, 60]), dict(c=[52, 55, 59])]),
+-    'night': dict(bpm=60, pad='sine', padVol=0.08, arp=[], lead='triangle', bars=[
+-        dict(c=[50, 53, 57], m=[69, None, None, None, 65, None, None, None]),
+-        dict(c=[46, 50, 53], m=[None, None, 70, None, None, None, 69, None]),
+-        dict(c=[43, 46, 50], m=[67, None, None, None, 62, None, None, None]),
+-        dict(c=[45, 49, 52], m=[None, None, 64, None, 61, None, None, None])]),
+-    'dream': dict(bpm=80, pad='triangle', padVol=0.05, arp=[0, 1, 2, 3, 4, 5, 6, 7], arpVol=0.03, lead='sine', bars=[
+-        dict(c=[53, 57, 60, 64], m=[72, None, 71, None, 69, None, None, None]),
+-        dict(c=[52, 55, 59, 62], m=[67, None, None, 64, None, None, None, None]),
+-        dict(c=[50, 53, 57, 60], m=[69, None, 67, None, 65, None, 64, None]),
+-        dict(c=[48, 52, 55, 59], m=[62, None, None, None, 64, None, None, None])]),
+-    'xmas': dict(bpm=96, pad='triangle', padVol=0.05, arp=[0, 2, 4, 6], arpVol=0.03, lead='square', leadVol=0.05, bars=[
+-        dict(c=[48, 52, 55], m=[76, None, 76, None, 79, None, 74, None]),
+-        dict(c=[45, 48, 52], m=[72, None, 74, None, 76, None, None, None]),
+-        dict(c=[41, 45, 48], m=[77, None, 76, None, 74, None, 72, None]),
+-        dict(c=[43, 47, 50], m=[74, None, None, None, None, None, None, None])]),
+-    'happy': dict(bpm=92, pad='triangle', padVol=0.05, arp=[0, 2, 3, 4, 6], arpVol=0.03, lead='triangle', bars=[
+-        dict(c=[48, 52, 55, 60], m=[67, None, 72, None, 71, None, 72, None]),
+-        dict(c=[43, 47, 50, 55], m=[74, None, None, 71, None, 67, None, None]),
+-        dict(c=[45, 48, 52, 57], m=[69, None, 72, None, 76, None, 74, None]),
+-        dict(c=[41, 45, 48, 53], m=[72, None, None, None, 69, None, None, None])]),
+-}
+-TRACK_ORDER = ['title', 'real', 'night', 'dream', 'xmas', 'happy']
+-
+-
+-def render_track(tr):
+-    sd = 60 / tr['bpm'] / 2
+-    bars = tr['bars']
+-    total = sd * 8 * len(bars)
+-    buf = new_buf(total + 0.01)
+-    for b, bar in enumerate(bars):
+-        t0 = b * sd * 8
+-        for n in bar['c']:
+-            add_tone(buf, t0, mf(n), sd * 8 * 0.98, tr['pad'], tr['padVol'], 0.35)
+-        add_tone(buf, t0, mf(bar['c'][0] - 12), sd * 6, 'sine', 0.12, 0.05)
+-        for s in range(8):
+-            t = t0 + s * sd
+-            if s in tr['arp']:
+-                n = bar['c'][tr['arp'].index(s) % len(bar['c'])] + 12
+-                add_tone(buf, t, mf(n), sd * 3, 'sine', tr.get('arpVol', 0.03))
+-            m = bar.get('m')
+-            if m and m[s] is not None:
+-                add_tone(buf, t, mf(m[s]), sd * 1.8, tr.get('lead', 'triangle'), tr.get('leadVol', 0.07), 0.02)
+-    # wrap the tail of the last bar into the start so the loop is seamless
+-    return to_sound(buf, 1.6)
+-
+-
+-NOTES = [72, 74, 76, 79]
+-
+-
+-class Audio:
+-    def __init__(self):
+-        self.ok = False
+-        self.muted = False
+-        self.master = 1.0  # 0..1, keys - and = (series rule, same as THE TICKET)
+-        self.sfx = {}
+-        self.tracks = {}
+-        self.want = None
+-        self.playing = None
+-        self.rain_on = False
+-        try:
+-            pygame.mixer.pre_init(OUT_RATE, -16, 2, 1024)
+-            pygame.mixer.init(OUT_RATE, -16, 2, 1024)
+-            pygame.mixer.set_num_channels(20)
+-            pygame.mixer.set_reserved(2)
+-            self.music_ch = pygame.mixer.Channel(0)
+-            self.rain_ch = pygame.mixer.Channel(1)
+-            self.ok = True
+-        except pygame.error:
+-            return
+-        self._build_sfx()
+-        threading.Thread(target=self._build_tracks, daemon=True).start()
+-
+-    def _mk(self, name, sec, fn, gain=1.0):
+-        b = new_buf(sec)
+-        fn(b)
+-        self.sfx.setdefault(name, []).append(to_sound(b, gain))
+-
+-    def _build_sfx(self):
+-        mk = self._mk
+-        for f in (480, 510, 540):
+-            mk('blip', 0.05, lambda b, f=f: add_tone(b, 0, f, 0.035, 'square', 0.05))
+-        mk('click', 0.07, lambda b: add_tone(b, 0, 660, 0.05, 'square', 0.07))
+-        mk('move', 0.05, lambda b: add_tone(b, 0, 520, 0.03, 'square', 0.06))
+-        mk('confirm', 0.25, lambda b: (add_tone(b, 0, 523, 0.08, 'square', 0.08), add_tone(b, 0.08, 784, 0.14, 'square', 0.08)))
+-        mk('drain', 0.3, lambda b: add_tone(b, 0, 440, 0.28, 'triangle', 0.25, slide=210))
+-        mk('charge', 0.5, lambda b: (add_tone(b, 0, 330, 0.3, 'triangle', 0.25, slide=660), add_tone(b, 0.2, 660, 0.25, 'triangle', 0.15)))
+-        mk('tick', 0.05, lambda b: add_noise(b, 0, 0.03, 0.4, 'highpass', 3000))
+-        mk('switch', 0.08, lambda b: (add_noise(b, 0, 0.05, 0.5, 'highpass', 1500), add_tone(b, 0, 200, 0.04, 'square', 0.06)))
+-
+-        def alarm(b):
+-            for i in range(8):
+-                add_tone(b, i * 0.13 + (0.3 if i > 3 else 0), 1040 if i % 2 else 880, 0.09, 'square', 0.1)
+-        mk('alarm', 1.5, alarm)
+-        mk('step', 0.05, lambda b: add_noise(b, 0, 0.04, 0.25, 'lowpass', 500))
+-        mk('heart', 0.5, lambda b: (add_tone(b, 0, 70, 0.18, 'sine', 0.9, slide=40), add_tone(b, 0.22, 62, 0.2, 'sine', 0.7, slide=38)))
+-        for i in range(3):
+-            mk('glitch', 0.3, lambda b, i=i: (add_noise(b, 0, 0.25, 0.3, 'bandpass', 900 + i * 600), add_tone(b, 0, 150 + i * 250, 0.12, 'sawtooth', 0.08)))
+-        mk('chime', 1.5, lambda b: (add_tone(b, 0, 1046, 1.4, 'sine', 0.18, 0.01), add_tone(b, 0.05, 1568, 1.1, 'sine', 0.07)))
+-        mk('success', 0.6, lambda b: [add_tone(b, i * 0.09, f, 0.25, 'triangle', 0.14) for i, f in enumerate((523, 659, 784, 1046))])
+-        mk('wrong', 0.25, lambda b: add_tone(b, 0, 160, 0.22, 'square', 0.08, slide=110))
+-        mk('swap', 0.12, lambda b: (add_tone(b, 0, 392, 0.05, 'square', 0.07), add_tone(b, 0.05, 523, 0.06, 'square', 0.07)))
+-        mk('thud', 0.3, lambda b: add_noise(b, 0, 0.25, 0.9, 'lowpass', 220))
+-        mk('door', 0.35, lambda b: (add_noise(b, 0, 0.3, 0.4, 'lowpass', 600), add_tone(b, 0, 110, 0.2, 'sine', 0.2)))
+-        mk('sparkle', 0.4, lambda b: [add_tone(b, i * 0.06, 1400 + random.random() * 900, 0.15, 'sine', 0.06) for i in range(4)])
+-        mk('pick', 0.15, lambda b: (add_tone(b, 0, 700, 0.06, 'triangle', 0.12), add_tone(b, 0.05, 940, 0.08, 'triangle', 0.09)))
+-        for n in NOTES:
+-            mk('note', 0.65, lambda b, n=n: (add_tone(b, 0, mf(n), 0.6, 'triangle', 0.18), add_tone(b, 0, mf(n + 12), 0.4, 'sine', 0.06)))
+-        mk('type', 0.03, lambda b: add_noise(b, 0, 0.02, 0.2, 'highpass', 2500))
+-        rb = new_buf(2.0)
+-        # steady rain: flat-envelope noise
+-        lp = 0.0
+-        for i in range(len(rb)):
+-            x = random.random() * 2 - 1
+-            lp += 0.35 * (x - lp)
+-            rb[i] = (x - lp) * 0.18
+-        self.rain_snd = to_sound(rb)
+-
+-    def _build_tracks(self):
+-        for name in TRACK_ORDER:
+-            try:
+-                self.tracks[name] = render_track(TRACKS[name])
+-            except Exception:  # never let music break the game
+-                pass
+-
+-    # --- public api ---
+-    def play(self, name, arg=None):
+-        if not self.ok or self.muted:
+-            return
+-        lst = self.sfx.get(name)
+-        if not lst:
+-            return
+-        s = lst[arg] if arg is not None and arg < len(lst) else random.choice(lst)
+-        s.set_volume(self.master)
+-        s.play()
+-
+-    def music(self, name):
+-        if not self.ok:
+-            return
+-        if self.want == name and self.playing == name:
+-            return
+-        self.want = name
+-
+-    def stop_music(self, abrupt=False):
+-        self.want = None
+-        if not self.ok:
+-            return
+-        if abrupt:
+-            self.music_ch.stop()
+-        else:
+-            self.music_ch.fadeout(1500)
+-        self.playing = None
+-
+-    def rain(self, on):
+-        self.rain_on = on
+-        if not self.ok:
+-            return
+-        if on:
+-            if not self.rain_ch.get_busy():
+-                self.rain_ch.play(self.rain_snd, loops=-1, fade_ms=1500)
+-        else:
+-            self.rain_ch.fadeout(1200)
+-
+-    def set_master(self, v):
+-        self.master = max(0.0, min(1.0, round(v, 2)))
+-        self.set_muted(self.muted)
+-
+-    def set_muted(self, m):
+-        self.muted = m
+-        if not self.ok:
+-            return
+-        vol = 0 if m else self.master
+-        self.music_ch.set_volume(vol * 0.9)
+-        try:
+-            pygame.mixer.music.set_volume(vol)
+-        except pygame.error:
+-            pass
+-        self.rain_ch.set_volume(vol * 0.6)
+-
+-    def update(self):
+-        """Start the wanted track once it has finished rendering."""
+-        if not self.ok:
+-            return
+-        if self.want and self.playing != self.want and self.want in self.tracks:
+-            self.music_ch.play(self.tracks[self.want], loops=-1, fade_ms=1500)
+-            self.music_ch.set_volume(0 if self.muted else 0.9 * self.master)
+-            self.playing = self.want
++"""Runtime-synthesised sound: effects, rain loop and looping music tracks.
++No audio files: every sound is generated into a pygame Sound at startup."""
++import array
++import math
++import random
++import threading
++import pygame
++
++RATE = 22050
++TAB_N = 2048
++_SIN = [math.sin(2 * math.pi * i / TAB_N) for i in range(TAB_N)]
++_TRI = [1 - 4 * abs(i / TAB_N - 0.5) for i in range(TAB_N)]
++_SQR = [0.6 if i < TAB_N // 2 else -0.6 for i in range(TAB_N)]
++_SAW = [(2 * i / TAB_N - 1) * 0.6 for i in range(TAB_N)]
++TABLES = {'sine': _SIN, 'triangle': _TRI, 'square': _SQR, 'sawtooth': _SAW}
++
++
++def mf(m):
++    return 440 * 2 ** ((m - 69) / 12)
++
++
++def add_tone(buf, start, f, d, typ='square', vol=0.2, a=0.005, slide=None):
++    """Mix one note into float buffer `buf` starting at time `start` (seconds)."""
++    tab = TABLES[typ]
++    i0 = int(start * RATE)
++    n = int(d * RATE)
++    if i0 + n > len(buf):
++        n = len(buf) - i0
++    if n <= 0:
++        return
++    na = max(1, int(a * RATE))
++    decay_n = max(1, n - na)
++    k = (0.0001 / max(vol, 0.0002)) ** (1 / decay_n)
++    ph = 0.0
++    inc = f * TAB_N / RATE
++    inc_k = (slide / f) ** (1 / n) if slide else 1.0
++    env = 0.0
++    mask = TAB_N - 1
++    for j in range(n):
++        if j < na:
++            env = vol * (j + 1) / na
++        else:
++            env *= k
++        buf[i0 + j] += tab[int(ph) & mask] * env
++        ph += inc
++        inc *= inc_k
++
++
++def add_noise(buf, start, d, vol=0.2, filt='lowpass', freq=1000):
++    i0 = int(start * RATE)
++    n = min(int(d * RATE), len(buf) - i0)
++    if n <= 0:
++        return
++    k = (0.0001 / vol) ** (1 / n)
++    alpha = min(1.0, 2 * math.pi * freq / RATE)
++    lp = 0.0
++    lp2 = 0.0
++    env = vol
++    rnd = random.random
++    for j in range(n):
++        x = rnd() * 2 - 1
++        lp += alpha * (x - lp)
++        if filt == 'lowpass':
++            y = lp
++        elif filt == 'highpass':
++            y = x - lp
++        else:
++            hp = x - lp
++            lp2 += alpha * (hp - lp2)
++            y = lp2 * 2
++        buf[i0 + j] += y * env
++        env *= k
++
++
++OUT_RATE = 44100  # mixer runs 44.1kHz stereo (good for the song videos); synth stays 22.05kHz
++
++
++def to_sound(buf, gain=1.0):
++    mono = [int(max(-1.0, min(1.0, v * gain)) * 30000) for v in buf]
++    out = array.array('h', bytes(8 * len(mono)))
++    out[0::4] = array.array('h', mono)
++    out[1::4] = array.array('h', mono)
++    out[2::4] = array.array('h', mono)
++    out[3::4] = array.array('h', mono)
++    return pygame.mixer.Sound(buffer=out.tobytes())
++
++
++def new_buf(sec):
++    return array.array('f', bytes(4 * int(sec * RATE)))
++
++
++# ---------------- music ----------------
++TRACKS = {
++    'title': dict(bpm=70, pad='sine', padVol=0.07, arp=[0, 2, 4, 6], arpVol=0.03, bars=[
++        dict(c=[53, 57, 60, 64]), dict(c=[48, 52, 55, 59]), dict(c=[50, 53, 57, 60]), dict(c=[52, 55, 59, 62])]),
++    'real': dict(bpm=66, pad='triangle', padVol=0.07, arp=[0, 3, 6], arpVol=0.035, bars=[
++        dict(c=[57, 60, 64]), dict(c=[52, 55, 59]), dict(c=[53, 57, 60]), dict(c=[52, 55, 59])]),
++    'night': dict(bpm=60, pad='sine', padVol=0.08, arp=[], lead='triangle', bars=[
++        dict(c=[50, 53, 57], m=[69, None, None, None, 65, None, None, None]),
++        dict(c=[46, 50, 53], m=[None, None, 70, None, None, None, 69, None]),
++        dict(c=[43, 46, 50], m=[67, None, None, None, 62, None, None, None]),
++        dict(c=[45, 49, 52], m=[None, None, 64, None, 61, None, None, None])]),
++    'dream': dict(bpm=80, pad='triangle', padVol=0.05, arp=[0, 1, 2, 3, 4, 5, 6, 7], arpVol=0.03, lead='sine', bars=[
++        dict(c=[53, 57, 60, 64], m=[72, None, 71, None, 69, None, None, None]),
++        dict(c=[52, 55, 59, 62], m=[67, None, None, 64, None, None, None, None]),
++        dict(c=[50, 53, 57, 60], m=[69, None, 67, None, 65, None, 64, None]),
++        dict(c=[48, 52, 55, 59], m=[62, None, None, None, 64, None, None, None])]),
++    'xmas': dict(bpm=96, pad='triangle', padVol=0.05, arp=[0, 2, 4, 6], arpVol=0.03, lead='square', leadVol=0.05, bars=[
++        dict(c=[48, 52, 55], m=[76, None, 76, None, 79, None, 74, None]),
++        dict(c=[45, 48, 52], m=[72, None, 74, None, 76, None, None, None]),
++        dict(c=[41, 45, 48], m=[77, None, 76, None, 74, None, 72, None]),
++        dict(c=[43, 47, 50], m=[74, None, None, None, None, None, None, None])]),
++    'happy': dict(bpm=92, pad='triangle', padVol=0.05, arp=[0, 2, 3, 4, 6], arpVol=0.03, lead='triangle', bars=[
++        dict(c=[48, 52, 55, 60], m=[67, None, 72, None, 71, None, 72, None]),
++        dict(c=[43, 47, 50, 55], m=[74, None, None, 71, None, 67, None, None]),
++        dict(c=[45, 48, 52, 57], m=[69, None, 72, None, 76, None, 74, None]),
++        dict(c=[41, 45, 48, 53], m=[72, None, None, None, 69, None, None, None])]),
++}
++TRACK_ORDER = ['title', 'real', 'night', 'dream', 'xmas', 'happy']
++
++
++def render_track(tr):
++    sd = 60 / tr['bpm'] / 2
++    bars = tr['bars']
++    total = sd * 8 * len(bars)
++    buf = new_buf(total + 0.01)
++    for b, bar in enumerate(bars):
++        t0 = b * sd * 8
++        for n in bar['c']:
++            add_tone(buf, t0, mf(n), sd * 8 * 0.98, tr['pad'], tr['padVol'], 0.35)
++        add_tone(buf, t0, mf(bar['c'][0] - 12), sd * 6, 'sine', 0.12, 0.05)
++        for s in range(8):
++            t = t0 + s * sd
++            if s in tr['arp']:
++                n = bar['c'][tr['arp'].index(s) % len(bar['c'])] + 12
++                add_tone(buf, t, mf(n), sd * 3, 'sine', tr.get('arpVol', 0.03))
++            m = bar.get('m')
++            if m and m[s] is not None:
++                add_tone(buf, t, mf(m[s]), sd * 1.8, tr.get('lead', 'triangle'), tr.get('leadVol', 0.07), 0.02)
++    # wrap the tail of the last bar into the start so the loop is seamless
++    return to_sound(buf, 1.6)
++
++
++NOTES = [72, 74, 76, 79]
++
++
++class Audio:
++    def __init__(self):
++        self.ok = False
++        self.muted = False
++        self.master = 1.0  # 0..1, keys - and = (series rule, same as THE TICKET)
++        self.sfx = {}
++        self.tracks = {}
++        self.want = None
++        self.playing = None
++        self.rain_on = False
++        try:
++            pygame.mixer.pre_init(OUT_RATE, -16, 2, 1024)
++            pygame.mixer.init(OUT_RATE, -16, 2, 1024)
++            pygame.mixer.set_num_channels(20)
++            pygame.mixer.set_reserved(2)
++            self.music_ch = pygame.mixer.Channel(0)
++            self.rain_ch = pygame.mixer.Channel(1)
++            self.ok = True
++        except pygame.error:
++            return
++        import web as WEB
++        if WEB.IS_WEB:  # browser: sounds were rendered ahead of time (tools/export_audio.py)
++            self.sfx, self.rain_snd, self.tracks = WEB.load_sounds(pygame)
++            return
++        self._build_sfx()
++        threading.Thread(target=self._build_tracks, daemon=True).start()
++
++    def _mk(self, name, sec, fn, gain=1.0):
++        b = new_buf(sec)
++        fn(b)
++        self.sfx.setdefault(name, []).append(to_sound(b, gain))
++
++    def _build_sfx(self):
++        mk = self._mk
++        for f in (480, 510, 540):
++            mk('blip', 0.05, lambda b, f=f: add_tone(b, 0, f, 0.035, 'square', 0.05))
++        mk('click', 0.07, lambda b: add_tone(b, 0, 660, 0.05, 'square', 0.07))
++        mk('move', 0.05, lambda b: add_tone(b, 0, 520, 0.03, 'square', 0.06))
++        mk('confirm', 0.25, lambda b: (add_tone(b, 0, 523, 0.08, 'square', 0.08), add_tone(b, 0.08, 784, 0.14, 'square', 0.08)))
++        mk('drain', 0.3, lambda b: add_tone(b, 0, 440, 0.28, 'triangle', 0.25, slide=210))
++        mk('charge', 0.5, lambda b: (add_tone(b, 0, 330, 0.3, 'triangle', 0.25, slide=660), add_tone(b, 0.2, 660, 0.25, 'triangle', 0.15)))
++        mk('tick', 0.05, lambda b: add_noise(b, 0, 0.03, 0.4, 'highpass', 3000))
++        mk('switch', 0.08, lambda b: (add_noise(b, 0, 0.05, 0.5, 'highpass', 1500), add_tone(b, 0, 200, 0.04, 'square', 0.06)))
++
++        def alarm(b):
++            for i in range(8):
++                add_tone(b, i * 0.13 + (0.3 if i > 3 else 0), 1040 if i % 2 else 880, 0.09, 'square', 0.1)
++        mk('alarm', 1.5, alarm)
++        mk('step', 0.05, lambda b: add_noise(b, 0, 0.04, 0.25, 'lowpass', 500))
++        mk('heart', 0.5, lambda b: (add_tone(b, 0, 70, 0.18, 'sine', 0.9, slide=40), add_tone(b, 0.22, 62, 0.2, 'sine', 0.7, slide=38)))
++        for i in range(3):
++            mk('glitch', 0.3, lambda b, i=i: (add_noise(b, 0, 0.25, 0.3, 'bandpass', 900 + i * 600), add_tone(b, 0, 150 + i * 250, 0.12, 'sawtooth', 0.08)))
++        mk('chime', 1.5, lambda b: (add_tone(b, 0, 1046, 1.4, 'sine', 0.18, 0.01), add_tone(b, 0.05, 1568, 1.1, 'sine', 0.07)))
++        mk('success', 0.6, lambda b: [add_tone(b, i * 0.09, f, 0.25, 'triangle', 0.14) for i, f in enumerate((523, 659, 784, 1046))])
++        mk('wrong', 0.25, lambda b: add_tone(b, 0, 160, 0.22, 'square', 0.08, slide=110))
++        mk('swap', 0.12, lambda b: (add_tone(b, 0, 392, 0.05, 'square', 0.07), add_tone(b, 0.05, 523, 0.06, 'square', 0.07)))
++        mk('thud', 0.3, lambda b: add_noise(b, 0, 0.25, 0.9, 'lowpass', 220))
++        mk('door', 0.35, lambda b: (add_noise(b, 0, 0.3, 0.4, 'lowpass', 600), add_tone(b, 0, 110, 0.2, 'sine', 0.2)))
++        mk('sparkle', 0.4, lambda b: [add_tone(b, i * 0.06, 1400 + random.random() * 900, 0.15, 'sine', 0.06) for i in range(4)])
++        mk('pick', 0.15, lambda b: (add_tone(b, 0, 700, 0.06, 'triangle', 0.12), add_tone(b, 0.05, 940, 0.08, 'triangle', 0.09)))
++        for n in NOTES:
++            mk('note', 0.65, lambda b, n=n: (add_tone(b, 0, mf(n), 0.6, 'triangle', 0.18), add_tone(b, 0, mf(n + 12), 0.4, 'sine', 0.06)))
++        mk('type', 0.03, lambda b: add_noise(b, 0, 0.02, 0.2, 'highpass', 2500))
++        rb = new_buf(2.0)
++        # steady rain: flat-envelope noise
++        lp = 0.0
++        for i in range(len(rb)):
++            x = random.random() * 2 - 1
++            lp += 0.35 * (x - lp)
++            rb[i] = (x - lp) * 0.18
++        self.rain_snd = to_sound(rb)
++
++    def _build_tracks(self):
++        for name in TRACK_ORDER:
++            try:
++                self.tracks[name] = render_track(TRACKS[name])
++            except Exception:  # never let music break the game
++                pass
++
++    # --- public api ---
++    def play(self, name, arg=None):
++        if not self.ok or self.muted:
++            return
++        lst = self.sfx.get(name)
++        if not lst:
++            return
++        s = lst[arg] if arg is not None and arg < len(lst) else random.choice(lst)
++        s.set_volume(self.master)
++        s.play()
++
++    def music(self, name):
++        if not self.ok:
++            return
++        if self.want == name and self.playing == name:
++            return
++        self.want = name
++
++    def stop_music(self, abrupt=False):
++        self.want = None
++        if not self.ok:
++            return
++        if abrupt:
++            self.music_ch.stop()
++        else:
++            self.music_ch.fadeout(1500)
++        self.playing = None
++
++    def rain(self, on):
++        self.rain_on = on
++        if not self.ok:
++            return
++        if on:
++            if not self.rain_ch.get_busy():
++                self.rain_ch.play(self.rain_snd, loops=-1, fade_ms=1500)
++        else:
++            self.rain_ch.fadeout(1200)
++
++    def set_master(self, v):
++        self.master = max(0.0, min(1.0, round(v, 2)))
++        self.set_muted(self.muted)
++
++    def set_muted(self, m):
++        self.muted = m
++        if not self.ok:
++            return
++        vol = 0 if m else self.master
++        self.music_ch.set_volume(vol * 0.9)
++        try:
++            pygame.mixer.music.set_volume(vol)
++        except pygame.error:
++            pass
++        self.rain_ch.set_volume(vol * 0.6)
++
++    def update(self):
++        """Start the wanted track once it has finished rendering."""
++        if not self.ok:
++            return
++        if self.want and self.playing != self.want and self.want in self.tracks:
++            self.music_ch.play(self.tracks[self.want], loops=-1, fade_ms=1500)
++            self.music_ch.set_volume(0 if self.muted else 0.9 * self.master)
++            self.playing = self.want
+--- desktop/dream.py
++++ web/dream.py
+@@ -81,18 +81,61 @@
+ 
+ 
+ def her_fallback():
++    """Code-drawn portrait for builds without her photo (the web version never ships the photo).
++    Drawn at 75x75 and doubled, so it keeps the game's chunky pixel look."""
+     def build(a):
+-        grad_v(a, 0, 0, 150, 150, ['#e8c890', '#f2d8b0', '#d8b090'])
+-        for i in range(14):
+-            pygame.draw.circle(a, C('#f8e8c8'), (int(10 + (i * 37) % 140), int(10 + (i * 53) % 60)), 6 + i % 4)
+-        R(a, 45, 30, 60, 70, '#5a3424'); R(a, 52, 40, 46, 50, '#f0c3a0')
+-        R(a, 50, 34, 50, 12, '#5a3424')
+-        R(a, 56, 56, 14, 10, '#3a2a2a'); R(a, 58, 58, 10, 6, '#f6efe6'); R(a, 80, 56, 14, 10, '#3a2a2a'); R(a, 82, 58, 10, 6, '#f6efe6')
+-        R(a, 70, 60, 10, 2, '#3a2a2a'); P(a, 62, 60, '#2a1c1c'); P(a, 86, 60, '#2a1c1c')
+-        R(a, 70, 78, 10, 2, '#c05a50'); R(a, 56, 70, 6, 3, '#ec9a8c'); R(a, 88, 70, 6, 3, '#ec9a8c')
+-        R(a, 30, 100, 90, 50, '#f6f1e6'); R(a, 66, 100, 18, 10, '#f0c3a0')
+-        R(a, 92, 96, 18, 34, '#f2c6d2'); R(a, 100, 84, 2, 14, '#e05a5a')
+-    return cached('herfallback', 150, 150, build)
++        s = pygame.Surface((75, 75))
++        dr = pygame.draw
++        # warm late-afternoon light, soft leaves out of focus
++        grad_v(s, 0, 0, 75, 75, ['#f3dcb0', '#f6e6c6', '#e8cfa4'])
++        for i, (x, y, r_, c) in enumerate(((8, 10, 6, '#fbf0d8'), (64, 8, 7, '#fbf0d8'), (70, 30, 5, '#f8e6c0'),
++                                           (5, 34, 4, '#f8e6c0'), (24, 4, 3, '#fff6e4'), (52, 20, 3, '#fff6e4'))):
++            dr.circle(s, C(c), (x, y), r_)
++        for x, y in ((14, 22), (60, 40), (10, 48), (66, 52)):
++            dr.circle(s, C('#c9c08a'), (x, y), 3)
++        # hair behind the shoulders
++        dr.ellipse(s, C('#3a2420'), (17, 10, 41, 56))
++        dr.rect(s, C('#3a2420'), (17, 36, 41, 30))
++        # neck and white school shirt with a collar
++        dr.rect(s, C('#efc4a2'), (32, 46, 11, 9))
++        dr.rect(s, C('#e2ae8c'), (32, 46, 11, 2))
++        dr.ellipse(s, C('#f7f3ea'), (10, 54, 55, 40))
++        dr.polygon(s, C('#ffffff'), [(30, 53), (37, 61), (33, 64), (26, 56)])
++        dr.polygon(s, C('#ffffff'), [(45, 53), (38, 61), (42, 64), (49, 56)])
++        dr.line(s, C('#d9d2c4'), (37, 61), (37, 75))
++        dr.line(s, C('#d9d2c4'), (20, 62), (24, 75))
++        # face
++        dr.ellipse(s, C('#f3cba9'), (24, 17, 27, 32))
++        dr.ellipse(s, C('#e9b896'), (24, 30, 4, 7))
++        dr.ellipse(s, C('#e9b896'), (47, 30, 4, 7))
++        # fringe and side locks
++        dr.ellipse(s, C('#3a2420'), (21, 11, 33, 16))
++        dr.polygon(s, C('#3a2420'), [(24, 18), (31, 25), (29, 18)])
++        dr.polygon(s, C('#3a2420'), [(33, 17), (40, 24), (41, 17)])
++        dr.polygon(s, C('#3a2420'), [(42, 17), (49, 22), (51, 17)])
++        dr.rect(s, C('#3a2420'), (21, 20, 4, 30))
++        dr.rect(s, C('#3a2420'), (50, 20, 4, 30))
++        dr.line(s, C('#5a3a30'), (28, 13), (44, 12))
++        # round glasses, eyes looking up a little
++        for gx in (27, 39):
++            dr.ellipse(s, C('#2a1c1c'), (gx, 27, 10, 8), 1)
++            dr.rect(s, C('#2a1c1c'), (gx + 4, 29, 2, 3))
++            s.set_at((gx + 4, 29), C('#fff6ec'))
++        dr.line(s, C('#2a1c1c'), (37, 30), (39, 30))
++        # blush, nose, a small smile
++        dr.rect(s, C('#ef9f92'), (27, 36, 3, 1))
++        dr.rect(s, C('#ef9f92'), (45, 36, 3, 1))
++        s.set_at((37, 36), C('#dca282'))
++        dr.line(s, C('#b8544c'), (35, 41), (40, 41))
++        s.set_at((34, 40), C('#b8544c')); s.set_at((41, 40), C('#b8544c'))
++        # her hand holding a cup of milk tea with a straw
++        dr.rect(s, C('#f2c6d2'), (51, 50, 10, 16))
++        dr.rect(s, C('#e6aabd'), (51, 58, 10, 2))
++        dr.rect(s, C('#fbe2ea'), (52, 51, 2, 6))
++        dr.line(s, C('#e05a5a'), (57, 50), (59, 43))
++        dr.ellipse(s, C('#efc4a2'), (48, 57, 7, 7))
++        a.blit(pygame.transform.scale(s, (150, 150)), (0, 0))
++    return cached('herfallback2', 150, 150, build)
+ 
+ 
+ # ---------------- classroom hub ----------------
+@@ -1104,6 +1147,13 @@
+         self.stop()
+         self.sel = i
+         p = self.song_path(i)
++        import web as WEB
++        if WEB.IS_WEB:  # browser: the page plays the video itself (web.VideoStream)
++            self.video = WEB.VideoStream('music/' + SONGS[i][0], 0 if E.AU.muted else E.AU.master)
++            self.playing = i
++            self.msg = None
++            E.AU.play('click')
++            return
+         if not os.path.exists(p):
+             self.msg = L('(This song file is missing: music/%s)' % SONGS[i][0], '(Thiếu file bài hát: music/%s)' % SONGS[i][0])
+             E.AU.play('wrong')
+--- desktop/engine.py
++++ web/engine.py
+@@ -1,1045 +1,1067 @@
+-"""Core: coroutine scheduler, loop helpers, dialogue, menus, HUD, effects,
+-save/load and the side-view `explore` scenes."""
+-import json
+-import math
+-import os
+-import random
+-import sys
+-import pygame
+-
+-import font as FONT
+-
+-W, H, SW, SH = 320, 180, 640, 360
+-
+-# ---------------- paths ----------------
+-def app_dir():
+-    """Folder next to the exe (or the script) for save files."""
+-    if getattr(sys, 'frozen', False):
+-        return os.path.dirname(sys.executable)
+-    return os.path.dirname(os.path.abspath(__file__))
+-
+-
+-def res_path(rel):
+-    """Bundled resource path (PyInstaller unpacks into sys._MEIPASS)."""
+-    base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+-    return os.path.join(base, rel)
+-
+-
+-import nostalgia_ui as NUI  # series UI kit (GAME/Nostalgia/shared)
+-
+-# series rule: saves live in %APPDATA%/Nostalgia/THE ONE (old saves next to the exe are copied once)
+-DATA_DIR = NUI.data_dir('THE ONE', [app_dir()], ['save.json', 'settings.json'])
+-SAVE_FILE = os.path.join(DATA_DIR, 'save.json')
+-SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
+-
+-# ---------------- colours ----------------
+-_ccache = {}
+-
+-
+-def C(c):
+-    """'#rrggbb' or 'rgba(r,g,b,a)' or tuple -> RGBA tuple."""
+-    if isinstance(c, tuple):
+-        return c if len(c) == 4 else (c[0], c[1], c[2], 255)
+-    v = _ccache.get(c)
+-    if v:
+-        return v
+-    if c.startswith('#'):
+-        n = int(c[1:], 16)
+-        v = (n >> 16 & 255, n >> 8 & 255, n & 255, 255)
+-    else:
+-        parts = c[c.index('(') + 1:c.index(')')].split(',')
+-        a = float(parts[3]) if len(parts) > 3 else 1
+-        v = (int(parts[0]), int(parts[1]), int(parts[2]), int(round(a * 255)))
+-    _ccache[c] = v
+-    return v
+-
+-
+-
+-UI = dict(navy=NUI.PAL['ink'], navy2=NUI.PAL['ink2'], line=NUI.PAL['paper'], text=NUI.PAL['text'], dim=NUI.PAL['dim'],
+-          gold=NUI.PAL['gold'], red=NUI.PAL['red'], green=NUI.PAL['green'], dark=NUI.PAL['shadow'])
+-
+-
+-def R(s, x, y, w, h, c):
+-    c = C(c)
+-    x, y, w, h = int(round(x)), int(round(y)), int(round(w)), int(round(h))
+-    if w <= 0 or h <= 0:
+-        return
+-    if c[3] >= 255:
+-        s.fill(c[:3], (x, y, w, h))
+-    else:
+-        key = (w, h, c)
+-        t = _acache.get(key)
+-        if t is None:
+-            t = pygame.Surface((w, h), pygame.SRCALPHA)
+-            t.fill(c)
+-            if len(_acache) > 400:
+-                _acache.clear()
+-            _acache[key] = t
+-        s.blit(t, (x, y))
+-
+-
+-_acache = {}
+-
+-
+-def P(s, x, y, c):
+-    R(s, x, y, 1, 1, c)
+-
+-
+-# ---------------- text ----------------
+-def L(en, vi):
+-    return {'en': en, 'vi': vi}
+-
+-
+-def tr(x):
+-    if x is None:
+-        return ''
+-    if isinstance(x, str):
+-        return x
+-    return x.get(G.lang) or x['en']
+-
+-
+-def clamp(v, a, b):
+-    return a if v < a else b if v > b else v
+-
+-
+-def lerp(a, b, k):
+-    return a + (b - a) * k
+-
+-
+-def ease(k):
+-    return 2 * k * k if k < 0.5 else 1 - (-2 * k + 2) ** 2 / 2
+-
+-
+-def rnd(a, b):
+-    return a + random.random() * (b - a)
+-
+-
+-def sign(v):
+-    return (v > 0) - (v < 0)
+-
+-
+-# ---------------- coroutine scheduler ----------------
+-class Fut:
+-    __slots__ = ('done', 'value')
+-
+-    def __init__(self):
+-        self.done = False
+-        self.value = None
+-
+-    def set(self, v=None):
+-        if not self.done:
+-            self.done = True
+-            self.value = v
+-
+-    def __await__(self):
+-        while not self.done:
+-            yield self
+-        return self.value
+-
+-
+-class Task:
+-    def __init__(self, coro):
+-        self.coro = coro
+-        self.wait = None
+-        self.fut = Fut()
+-
+-
+-TASKS = []
+-
+-
+-def spawn(coro):
+-    t = Task(coro)
+-    TASKS.append(t)
+-    _step_task(t)
+-    return t.fut
+-
+-
+-def _step_task(t):
+-    progressed = False
+-    while True:
+-        if t.wait is not None and not t.wait.done:
+-            return progressed
+-        try:
+-            t.wait = t.coro.send(None)
+-            progressed = True
+-        except StopIteration as e:
+-            if t in TASKS:
+-                TASKS.remove(t)
+-            t.fut.set(e.value)
+-            return True
+-        except Exception:
+-            import traceback
+-            traceback.print_exc()
+-            log_error(traceback.format_exc())
+-            if t in TASKS:
+-                TASKS.remove(t)
+-            t.fut.set(None)
+-            return True
+-
+-
+-def run_tasks():
+-    for _ in range(20):
+-        any_prog = False
+-        for t in list(TASKS):
+-            if _step_task(t):
+-                any_prog = True
+-        if not any_prog:
+-            break
+-
+-
+-ERRORS = []
+-
+-
+-def log_error(msg):
+-    ERRORS.append(msg)
+-    try:
+-        with open(os.path.join(app_dir(), 'error-log.txt'), 'a', encoding='utf-8') as f:
+-            f.write(msg + '\n')
+-    except OSError:
+-        pass
+-
+-
+-# ---------------- global state ----------------
+-class _G:
+-    pass
+-
+-
+-G = _G()
+-G.t = 0.0
+-G.keys = {}
+-G.mouse = [-99, -99, -99, -99]  # art x, art y, screen x, screen y
+-G.tweens = []
+-G.floats = []
+-G.fx = dict(glitch=0, dim=0, rain=0, snow=0, blur=0, sat=0, shake=0, flash=0)
+-G.hud = dict(show=False, shown=53, frags=False)
+-G.scene = None
+-G.dlg = None
+-G.menu = None
+-G.caption = None
+-G.fade = dict(a=1.0, col='#000')
+-G.lang = 'vi'  # series rule: Vietnamese first
+-G.endings = []
+-G.reached = 1  # highest chapter reached, unlocks Chapter select
+-G.restart = False  # set by the pause menu: main loop goes back to the title
+-G.vol_t = 0.0  # seconds left to show the volume chip
+-G.quit = False
+-AU = None  # set by main
+-
+-
+-def fresh_state():
+-    return dict(battery=53, day=1, fragment_count=0, choice=None, chapter=1, clock='7:00 AM',
+-                frags=dict(lotus=False, green=False, xmas=False, straw=False))
+-
+-
+-G.state = fresh_state()
+-
+-
+-def save_game():
+-    try:
+-        with open(SAVE_FILE, 'w', encoding='utf-8') as f:
+-            json.dump(G.state, f, ensure_ascii=False, indent=1)
+-    except OSError:
+-        pass
+-
+-
+-def load_game():
+-    try:
+-        with open(SAVE_FILE, encoding='utf-8') as f:
+-            s = json.load(f)
+-        if s and s.get('chapter'):
+-            st = fresh_state()
+-            st.update(s)
+-            fr = fresh_state()['frags']
+-            fr.update(s.get('frags') or {})
+-            st['frags'] = fr
+-            return st
+-    except (OSError, ValueError):
+-        pass
+-    return None
+-
+-
+-def save_settings():
+-    try:
+-        with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
+-            json.dump(dict(lang=G.lang, endings=G.endings, reached=G.reached, muted=AU.muted if AU else False,
+-                           volume=AU.master if AU else 1.0), f)
+-    except OSError:
+-        pass
+-
+-
+-def load_settings():
+-    try:
+-        with open(SETTINGS_FILE, encoding='utf-8') as f:
+-            s = json.load(f)
+-        G.lang = 'en' if s.get('lang') == 'en' else 'vi'
+-        G.endings = s.get('endings') or []
+-        G.reached = int(s.get('reached') or 1)
+-        if AU:
+-            AU.master = max(0.0, min(1.0, float(s.get('volume', 1.0))))
+-            AU.set_muted(bool(s.get('muted')))
+-    except (OSError, ValueError):
+-        pass
+-
+-
+-# ---------------- tweens ----------------
+-def tween(dur, fn=None):
+-    f = Fut()
+-    G.tweens.append([0.0, max(0.0001, dur), fn, f])
+-    if fn:
+-        fn(0)
+-    return f
+-
+-
+-def wait(s):
+-    return tween(s)
+-
+-
+-def fade_to(a, dur=0.8, col=None):
+-    if col:
+-        G.fade['col'] = col
+-    fr = G.fade['a']
+-
+-    def fn(k):
+-        G.fade['a'] = lerp(fr, a, ease(k))
+-    return tween(dur, fn)
+-
+-
+-def fx_to(name, v, dur):
+-    fr = G.fx[name]
+-
+-    def fn(k):
+-        G.fx[name] = lerp(fr, v, k)
+-    return tween(dur, fn)
+-
+-
+-async def gather(*futs):
+-    for f in futs:
+-        await f
+-
+-
+-# ---------------- battery / clock ----------------
+-def set_battery(v):
+-    G.state['battery'] = int(clamp(round(v), 0, 100))
+-
+-
+-def float_text(text, x, y, col):
+-    G.floats.append([text, x, y, 0.0, col])
+-
+-
+-def drain(n):
+-    if not n:
+-        return
+-    set_battery(G.state['battery'] - n)
+-    AU.play('drain')
+-    float_text('-%d%%' % n, SW - 46, 40, UI['red'])
+-
+-
+-def charge(n):
+-    set_battery(G.state['battery'] + n)
+-    AU.play('charge')
+-    float_text('+%d%%' % n, SW - 46, 40, UI['green'])
+-
+-
+-def set_clock(s):
+-    G.state['clock'] = s
+-
+-
+-# ---------------- dialogue ----------------
+-def say(text, name=None, pos='bottom', speed=42):
+-    f = Fut()
+-    G.dlg = dict(text=text, name=name, pos=pos, n=0.0, t=0.0, fut=f, speed=speed, blip=0)
+-    return f
+-
+-
+-async def talk(lines):
+-    for l in lines:
+-        if isinstance(l, (list, tuple)):
+-            await say(l[1], name=l[0])
+-        else:
+-            await say(l)
+-
+-
+-def advance_dlg():
+-    d = G.dlg
+-    if not d or d['t'] < 0.12:
+-        return
+-    n = FONT.length(tr(d['text']))
+-    if d['n'] < n:
+-        d['n'] = n
+-    else:
+-        G.dlg = None
+-        AU.play('click')
+-        d['fut'].set()
+-
+-
+-def choose(opts, question=None, name=None):
+-    f = Fut()
+-    G.menu = dict(opts=opts, sel=0, fut=f, q=question, name=name, t=0.0, rects=[])
+-    return f
+-
+-
+-def menu_pick(i):
+-    m = G.menu
+-    if not m or m['t'] < 0.15:
+-        return
+-    G.menu = None
+-    AU.play('confirm')
+-    m['fut'].set(i)
+-
+-
+-async def title_card(big, small, hold=1.8):
+-    await fade_to(1, 0.8)
+-    G.caption = dict(big=big, small=small, a=0.0)
+-
+-    def fin(k):
+-        G.caption['a'] = k
+-    await tween(0.8, fin)
+-    await wait(hold)
+-
+-    def fout(k):
+-        G.caption['a'] = 1 - k
+-    await tween(0.7, fout)
+-    G.caption = None
+-
+-
+-# ---------------- scenes ----------------
+-def hv(h, k, default=None):
+-    v = h.get(k, default)
+-    return v() if callable(v) and k in ('x', 'y', 'w', 'h', 'at') else v
+-
+-
+-class Scene:
+-    """Base class for scenes. Subclasses override draw/draw_ui/update/key/click."""
+-    ended = False
+-
+-    def __init__(self):
+-        self.fut = Fut()
+-
+-    def end(self, v=None):
+-        self.ended = True
+-        self.fut.set(v)
+-
+-    def update(self, dt): pass
+-    def draw(self, a): pass
+-    def draw_ui(self, s): pass
+-    def key(self, k): pass
+-    def click(self, x, y): pass
+-    def hover(self, x, y): pass
+-
+-
+-def run_scene(sc):
+-    G.scene = sc
+-    if hasattr(sc, 'init'):
+-        sc.init()
+-    return sc.fut
+-
+-
+-class Explore(Scene):
+-    """Side-view room: walk with arrows/click, use hotspots with Space/click."""
+-
+-    def __init__(self, d):
+-        super().__init__()
+-        self.d = d
+-        self.px = d.get('startX', 40)
+-        self.py = d.get('floorY', 150)
+-        self.facing = d.get('facing', 1)
+-        self.frame = 0
+-        self.ft = 0.0
+-        self.target = None
+-        self.target_f = None
+-        self.busy = False
+-        self.cam = 0
+-        self.walked = 0.0
+-        self.width = d.get('width', W)
+-        self.v = d.get('vars', {})
+-        self.minX = d.get('minX', 8)
+-        self.maxX = d.get('maxX', self.width - 8)
+-        for z in d.get('zones', []):
+-            z['fired'] = False
+-
+-    def walk_to(self, x):
+-        f = Fut()
+-        self.target = clamp(x, self.minX, self.maxX)
+-        self.target_f = f
+-        return f
+-
+-    def hots(self):
+-        return [h for h in self.d.get('hotspots', []) if not h.get('show') or h['show'](self)]
+-
+-    def hot_cost(self, h):
+-        c = h.get('cost', 0)
+-        return (c(self) if callable(c) else c) or 0
+-
+-    def nearest(self):
+-        best, bd = None, 1e9
+-        for h in self.hots():
+-            dd = abs(hv(h, 'x') + hv(h, 'w') / 2 - self.px)
+-            if dd < h.get('range', 24) and dd < bd:
+-                bd, best = dd, h
+-        return best
+-
+-    def hot_at(self, x, y):
+-        wx = x + self.cam
+-        for h in reversed(self.hots()):
+-            hx, hy, hw, hh = hv(h, 'x'), hv(h, 'y'), hv(h, 'w'), hv(h, 'h')
+-            if hx <= wx < hx + hw and hy <= y < hy + hh:
+-                return h
+-        return None
+-
+-    def run(self, fn):
+-        async def wrapper():
+-            self.busy = True
+-            self.target = None
+-            try:
+-                await fn(self)
+-            except Exception:
+-                import traceback
+-                log_error(traceback.format_exc())
+-            self.busy = False
+-        return spawn(wrapper())
+-
+-    def use(self, h):
+-        if self.busy or self.ended:
+-            return
+-
+-        async def act(sc):
+-            at = hv(h, 'at')
+-            if at is None:
+-                at = hv(h, 'x') + hv(h, 'w') / 2
+-            if not h.get('noWalk') and abs(at - self.px) > 2:
+-                await self.walk_to(at)
+-            cx = hv(h, 'x') + hv(h, 'w') / 2
+-            self.facing = h.get('face') or (1 if cx >= self.px else -1)
+-            self.frame = 0
+-            c = self.hot_cost(h)
+-            if c:
+-                drain(c)
+-            if h.get('act'):
+-                await h['act'](self)
+-        self.run(act)
+-
+-    def update(self, dt):
+-        d = self.d
+-        mv = 0
+-        if self.target is not None:
+-            diff = self.target - self.px
+-            if abs(diff) < 1.5:
+-                self.px = self.target
+-                self.target = None
+-                f, self.target_f = self.target_f, None
+-                if f:
+-                    f.set()
+-            else:
+-                mv = sign(diff)
+-        elif not self.busy and not self.ended and not G.dlg and not G.menu and not d.get('noWalk'):
+-            if G.keys.get('left'):
+-                mv = -1
+-            elif G.keys.get('right'):
+-                mv = 1
+-        if mv:
+-            nx = clamp(self.px + mv * d.get('speed', 52) * dt, self.minX, self.maxX)
+-            moved = abs(nx - self.px)
+-            self.px = nx
+-            self.facing = mv
+-            self.ft += dt
+-            fr = int(self.ft * 8) % 4
+-            if fr != self.frame and fr in (1, 3):
+-                AU.play('step')
+-            self.frame = fr
+-            if d.get('walkDrain') and not self.busy:
+-                self.walked += moved
+-                if self.walked >= d['walkDrain']:
+-                    self.walked -= d['walkDrain']
+-                    drain(1)
+-            if moved == 0 and self.target is not None:
+-                f, self.target_f = self.target_f, None
+-                self.target = None
+-                if f:
+-                    f.set()
+-        else:
+-            self.frame = 0
+-            self.ft = 0
+-        if not self.busy and not self.ended:
+-            for z in d.get('zones', []):
+-                if z['fired']:
+-                    continue
+-                hit = self.px <= z['x'] if z.get('dir', 1) < 0 else self.px >= z['x']
+-                if hit and (not z.get('when') or z['when'](self)):
+-                    z['fired'] = True
+-                    self.run(z['act'])
+-                    break
+-        self.cam = int(round(clamp(self.px - W / 2, 0, self.width - W)))
+-        if d.get('update'):
+-            d['update'](dt, self)
+-
+-    def draw(self, a):
+-        from art import person
+-        d = self.d
+-        d['draw'](a, self.cam, self)
+-        if not (d.get('hidePlayer') and d['hidePlayer'](self)):
+-            look = dict(d['look'](self)) if d.get('look') else {}
+-            o = dict(facing=self.facing, frame=self.frame)
+-            o.update(look)
+-            person(a, int(round(self.px - self.cam)), self.py, o)
+-        if d.get('drawFront'):
+-            d['drawFront'](a, self.cam, self)
+-
+-    def draw_ui(self, s):
+-        if self.ended:
+-            return
+-        if self.d.get('drawUI'):
+-            self.d['drawUI'](s, self)
+-        if self.busy or G.dlg or G.menu:
+-            return
+-        hov = self.hot_at(G.mouse[0], G.mouse[1])
+-        h = hov or self.nearest()
+-        if not h:
+-            return
+-        x, y, w, hh = (hv(h, 'x') - self.cam) * 2, hv(h, 'y') * 2, hv(h, 'w') * 2, hv(h, 'h') * 2
+-        brackets(s, x, y, w, hh, UI['gold'] if hov else UI['text'])
+-        c = self.hot_cost(h)
+-        label = tr(h['label']) + ('  -%d%%' % c if c else '')
+-        if not hov:
+-            label = '[Space] ' + label
+-        lw = FONT.width(label, 2) + 12
+-        lx = clamp(x + w / 2 - lw / 2, 4, SW - lw - 4)
+-        ly = max(40, y - 26)
+-        panel(s, lx, ly, lw, 22, False)
+-        FONT.draw(s, label, lx + 6, ly + 7, UI['gold'] if hov else UI['text'], 2)
+-
+-    def key(self, k):
+-        if self.busy or self.ended:
+-            return
+-        if k in ('ok', 'up'):
+-            h = self.nearest()
+-            if h:
+-                self.use(h)
+-
+-    def click(self, x, y):
+-        if self.busy or self.ended:
+-            return
+-        h = self.hot_at(x, y)
+-        if h:
+-            self.use(h)
+-        elif not self.d.get('noWalk'):
+-            self.walk_to(x + self.cam)
+-
+-
+-def explore(d):
+-    sc = Explore(d)
+-    G.scene = sc
+-    if d.get('init'):
+-        d['init'](sc)
+-    return sc.fut
+-
+-
+-# ---------------- UI drawing ----------------
+-def panel(s, x, y, w, h, dashed):
+-    """Series panel: `dashed` (big boxes) gets the full frame, small ones the light chip."""
+-    if dashed:
+-        NUI.panel(s, x, y, w, h, 1)
+-    else:
+-        NUI.chip(s, x, y, w, h, 1)
+-
+-
+-def brackets(s, x, y, w, h, col):
+-    b, t = 6, 2
+-    blink = 1 if int(G.t * 3) % 2 else 0
+-    x -= 2 + blink
+-    y -= 2 + blink
+-    w += 4 + blink * 2
+-    h += 4 + blink * 2
+-    for r in ((x, y, b, t), (x, y, t, b), (x + w - b, y, b, t), (x + w - t, y, t, b),
+-              (x, y + h - t, b, t), (x, y + h - b, t, b), (x + w - b, y + h - t, b, t), (x + w - t, y + h - b, t, b)):
+-        s.fill(col, [int(v) for v in r])
+-
+-
+-def down_arrow(s, x, y, col):
+-    s.fill(col, (x, y, 10, 2))
+-    s.fill(col, (x + 2, y + 2, 6, 2))
+-    s.fill(col, (x + 4, y + 4, 2, 2))
+-
+-
+-def dlg_box(s, text, name, n, pos, done):
+-    return NUI.dialog_box(s, 1, text, tr(name) if name else None, n, done, G.t, pos=pos)
+-
+-
+-def draw_dialogue(s):
+-    d = G.dlg
+-    if not d:
+-        return
+-    full = tr(d['text'])
+-    dlg_box(s, full, d['name'], int(d['n']), d['pos'], d['n'] >= FONT.length(full))
+-
+-
+-def draw_menu(s):
+-    m = G.menu
+-    if not m:
+-        return
+-    top = SH - 14
+-    if m['q']:
+-        top = dlg_box(s, tr(m['q']), m['name'], 9999, 'bottom', False)
+-    labels = [tr(o) for o in m['opts']]
+-    m['rects'] = NUI.choice_list(s, 1, labels, m['sel'], SW - 28, top - 30)
+-
+-
+-def battery_icon(s, x, y, pct):
+-    w, h = 34, 14
+-    for r in ((x, y, w, 2), (x, y + h - 2, w, 2), (x, y, 2, h), (x + w - 2, y, 2, h), (x + w, y + 4, 3, h - 8)):
+-        s.fill(UI['text'], r)
+-    col = C('#8fd47a') if pct > 50 else C('#f0c85a') if pct > 20 else C('#f06a5a')
+-    fw = int(round((w - 6) * pct / 100))
+-    if fw > 0:
+-        s.fill(col, (x + 3, y + 3, fw, h - 6))
+-
+-
+-FRAG_ICONS = ['lotus', 'green', 'xmas', 'straw']
+-
+-
+-def draw_hud(s):
+-    if not G.hud['show']:
+-        return
+-    from art import frag_icon
+-    b = int(round(G.hud['shown']))
+-    clock = G.state.get('clock') or ''
+-    # series rule: story HUD sits top-left, system buttons top-right
+-    tw, pw = FONT.width(clock, 2), FONT.width('100%', 2)
+-    w = tw + pw + 76
+-    x, y = 8, 8
+-    panel(s, x, y, w, 26, False)
+-    FONT.draw(s, clock, x + 10, y + 9, UI['text'], 2)
+-    battery_icon(s, x + tw + 22, y + 6, b)
+-    low = b <= 20 and int(G.t * 2) % 2 == 0
+-    FONT.draw(s, '%d%%' % b, x + tw + 64, y + 9, UI['red'] if low else UI['text'], 2)
+-    if G.hud['frags']:
+-        fx = x + 6
+-        panel(s, fx - 6, y + 32, 4 * 26 + 10, 28, False)
+-        for i, k in enumerate(FRAG_ICONS):
+-            frag_icon(s, fx + i * 26, y + 36, k, G.state['frags'][k], 2)
+-
+-
+-BTN_SND = pygame.Rect(SW - 36, 8, 28, 26)
+-BTN_LANG = pygame.Rect(SW - 108, 8, 66, 26)
+-
+-
+-def draw_buttons(s):
+-    panel(s, BTN_LANG.x, BTN_LANG.y, BTN_LANG.w, BTN_LANG.h, False)
+-    FONT.draw(s, 'EN', BTN_LANG.x + 9, BTN_LANG.y + 9, UI['gold'] if G.lang == 'en' else UI['dim'], 2)
+-    FONT.draw(s, '/', BTN_LANG.x + 31, BTN_LANG.y + 9, UI['dim'], 2)
+-    FONT.draw(s, 'VI', BTN_LANG.x + 41, BTN_LANG.y + 9, UI['gold'] if G.lang == 'vi' else UI['dim'], 2)
+-    if G.vol_t > 0:
+-        t = tr(L('Volume ', 'Âm lượng ')) + '%d%%' % round(AU.master * 100 * (0 if AU.muted else 1))
+-        w = FONT.width(t, 1) + 16
+-        panel(s, SW - w - 8, 40, w, 18, False)
+-        FONT.draw(s, t, SW - w, 46, UI['text'], 1)
+-    panel(s, BTN_SND.x, BTN_SND.y, BTN_SND.w, BTN_SND.h, False)
+-    FONT.draw(s, '♪', BTN_SND.x + 8, BTN_SND.y + 9, C('#555872') if AU.muted else UI['text'], 2)
+-    if AU.muted:
+-        s.fill(UI['red'], (BTN_SND.x + 6, BTN_SND.y + 18, 16, 2))
+-
+-
+-def toggle_lang():
+-    G.lang = 'vi' if G.lang == 'en' else 'en'
+-    save_settings()
+-    AU.play('click')
+-
+-
+-def toggle_mute():
+-    AU.set_muted(not AU.muted)
+-    save_settings()
+-
+-
+-# ---------------- particles ----------------
+-RAIN = [[random.random() * (W + 40), random.random() * H, 3 + random.random() * 4, 220 + random.random() * 90] for _ in range(160)]
+-SNOW = [[random.random() * W, random.random() * H, 8 + random.random() * 14, random.random() * 6, 2 if random.random() < 0.25 else 1] for _ in range(90)]
+-_rain_col = None
+-
+-
+-def draw_particles(a, dt):
+-    global _rain_col
+-    if G.fx['rain'] > 0:
+-        if _rain_col is None:
+-            _rain_col = C('rgba(170,185,220,0.55)')
+-        n = int(len(RAIN) * G.fx['rain'])
+-        drop = pygame.Surface((1, 7), pygame.SRCALPHA)
+-        drop.fill(_rain_col)
+-        for i in range(n):
+-            r = RAIN[i]
+-            r[1] += r[3] * dt
+-            r[0] -= r[3] * 0.18 * dt
+-            if r[1] > H:
+-                r[1] = -r[2]
+-                r[0] = random.random() * (W + 40)
+-            a.blit(drop, (int(r[0]), int(r[1])), (0, 0, 1, int(r[2])))
+-            if 150 < r[1] < 152 + r[3] * dt:
+-                a.blit(drop, (int(r[0]) - 1, 156 + i % 20), (0, 0, 1, 1))
+-    if G.fx['snow'] > 0:
+-        n = int(len(SNOW) * G.fx['snow'])
+-        for i in range(n):
+-            f = SNOW[i]
+-            f[1] += f[2] * dt
+-            f[3] += dt
+-            if f[1] > H:
+-                f[1] = -2
+-                f[0] = random.random() * W
+-            a.fill((251, 246, 240), (int(f[0] + math.sin(f[3]) * 3), int(f[1]), f[4], f[4]))
+-
+-
+-# ---------------- update / render ----------------
+-def update(dt):
+-    G.t += dt
+-    for tw in list(G.tweens):
+-        tw[0] += dt
+-        k = min(1.0, tw[0] / tw[1])
+-        if tw[2]:
+-            tw[2](k)
+-        if k >= 1:
+-            if tw in G.tweens:
+-                G.tweens.remove(tw)
+-            tw[3].set()
+-    d = G.dlg
+-    if d:
+-        d['t'] += dt
+-        n = FONT.length(tr(d['text']))
+-        if d['n'] < n:
+-            d['n'] = min(n, d['n'] + d['speed'] * dt)
+-            bn = int(d['n'] / 2)
+-            if bn != d['blip']:
+-                d['blip'] = bn
+-                AU.play('blip')
+-    if d and G.dlg is d and d['t'] > 0.08 and pygame.key.get_mods() & pygame.KMOD_CTRL:
+-        G.dlg = None  # series rule: hold Ctrl to skip through dialogue
+-        d['fut'].set()
+-    if G.menu:
+-        G.menu['t'] += dt
+-    if G.scene:
+-        G.scene.update(dt)
+-    target, sh = G.state['battery'], G.hud['shown']
+-    if abs(target - sh) > 0.05:
+-        G.hud['shown'] = sh + clamp(target - sh, -18 * dt, 18 * dt) * (3 if abs(target - sh) > 20 else 1)
+-    else:
+-        G.hud['shown'] = target
+-    for f in list(G.floats):
+-        f[3] += dt
+-        if f[3] > 1.4:
+-            G.floats.remove(f)
+-    if G.fx['flash'] > 0:
+-        G.fx['flash'] = max(0, G.fx['flash'] - dt * 2)
+-    G.vol_t = max(0.0, G.vol_t - dt)
+-    run_tasks()
+-    AU.update()
+-
+-
+-ART = None
+-_overlay_cache = {}
+-
+-
+-def _overlay(col, alpha):
+-    key = (col, int(alpha * 255))
+-    o = _overlay_cache.get(key)
+-    if o is None:
+-        o = pygame.Surface((SW, SH))
+-        o.fill(col)
+-        o.set_alpha(int(alpha * 255))
+-        if len(_overlay_cache) > 600:
+-            _overlay_cache.clear()
+-        _overlay_cache[key] = o
+-    return o
+-
+-
+-def render(S, dt):
+-    global ART
+-    if ART is None:
+-        ART = pygame.Surface((W, H))
+-    a = ART
+-    a.fill((0, 0, 0))
+-    if G.scene:
+-        G.scene.draw(a)
+-    draw_particles(a, dt)
+-    S.fill((0, 0, 0))
+-    fx = G.fx
+-    big = pygame.transform.scale(a, (SW, SH))
+-    if fx['blur'] > 0:
+-        k = 1 + fx['blur'] * 5
+-        small = pygame.transform.smoothscale(a, (max(8, int(W / k)), max(8, int(H / k))))
+-        big = pygame.transform.smoothscale(small, (SW, SH))
+-    if fx['sat'] > 0:
+-        b2 = big.copy()
+-        # vivid: deepen colours (multiply) then add a little glow back
+-        big.blit(b2, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+-        b2.set_alpha(int(min(1, fx['sat']) * 70))
+-        big.blit(b2, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+-        tmp = b2.copy()
+-        tmp.set_alpha(int(255 * (1 - min(1, fx['sat']) * 0.6)))
+-        big.blit(tmp, (0, 0))
+-    ox = oy = 0
+-    if fx['shake'] > 0:
+-        ox = int(round(rnd(-1, 1) * fx['shake'])) * 2
+-        oy = int(round(rnd(-1, 1) * fx['shake'])) * 2
+-    S.blit(big, (ox, oy))
+-    if fx['glitch'] > 0:
+-        draw_glitch(S, big, fx['glitch'])
+-    if fx['dim'] > 0:
+-        S.blit(_overlay((4, 5, 14), fx['dim']), (0, 0))
+-    if fx['flash'] > 0:
+-        S.blit(_overlay((255, 250, 240), fx['flash']), (0, 0))
+-    if G.scene:
+-        G.scene.draw_ui(S)
+-    draw_hud(S)
+-    for f in G.floats:
+-        FONT.draw(S, f[0], f[1], f[2] + f[3] * 18, f[4], 2)
+-    if G.fade['a'] > 0.001:
+-        S.blit(_overlay(C(G.fade['col'])[:3], G.fade['a']), (0, 0))
+-    if G.caption:
+-        draw_caption(S)
+-    draw_dialogue(S)
+-    draw_menu(S)
+-    draw_buttons(S)
+-
+-
+-def draw_caption(S):
+-    c = G.caption
+-    alpha = int(clamp(c['a'], 0, 1) * 255)
+-    if alpha <= 0:
+-        return
+-    dark = C(G.fade['col'])[:3] == (0, 0, 0)
+-    NUI.caption(S, 1, tr(c['big']), tr(c['small']) if c.get('small') else None, alpha, light=not dark)
+-
+-
+-def draw_glitch(S, big, g):
+-    n = 3 + int(g * 10)
+-    for _ in range(n):
+-        if random.random() > g + 0.15:
+-            continue
+-        y = random.randrange(H)
+-        h = 1 + int(random.random() * 14 * g)
+-        off = int(round((random.random() - 0.5) * 40 * g))
+-        S.blit(big, (off * 2, y * 2), (0, y * 2, SW, h * 2))
+-    if random.random() < g * 0.6:
+-        b2 = big.copy()
+-        b2.set_alpha(int(64 * g))
+-        S.blit(b2, (int(rnd(-6, 6)) * 2, 0), special_flags=pygame.BLEND_RGB_ADD)
+-    cols = [(255, 60, 120), (60, 255, 220), (255, 255, 255)]
+-    for i in range(int(4 * g)):
+-        bar = pygame.Surface((SW, 2 + random.randrange(6) * 2))
+-        bar.fill(cols[i % 3])
+-        bar.set_alpha(55)
+-        S.blit(bar, (0, random.randrange(SH // 2) * 2))
+-
+-
+-# ---------------- input ----------------
+-KEYMAP = {pygame.K_LEFT: 'left', pygame.K_a: 'left', pygame.K_RIGHT: 'right', pygame.K_d: 'right',
+-          pygame.K_UP: 'up', pygame.K_w: 'up', pygame.K_DOWN: 'down', pygame.K_s: 'down',
+-          pygame.K_SPACE: 'ok', pygame.K_RETURN: 'ok', pygame.K_KP_ENTER: 'ok', pygame.K_z: 'ok', pygame.K_e: 'ok',
+-          pygame.K_ESCAPE: 'back', pygame.K_TAB: 'tab',
+-          pygame.K_BACKSPACE: 'back'}
+-for _d in range(10):
+-    KEYMAP[getattr(pygame, 'K_%d' % _d)] = str(_d)
+-    KEYMAP[getattr(pygame, 'K_KP%d' % _d)] = str(_d)
+-
+-
+-async def pause_menu():
+-    c = await choose([L('Keep playing', 'Chơi tiếp'), L('Back to title', 'Về màn hình tiêu đề')],
+-                     L('Paused. Progress is kept from the start of this chapter.',
+-                       'Tạm dừng. Tiến độ được lưu từ đầu chương này.'))
+-    if c == 1:
+-        G.restart = True
+-
+-
+-def dispatch_key(k):
+-    if (k == 'back' and not G.dlg and not G.menu and isinstance(G.scene, Explore)
+-            and not G.scene.busy and not G.scene.ended):
+-        spawn(pause_menu())
+-        return
+-    if G.dlg:
+-        if k == 'ok':
+-            advance_dlg()
+-        return
+-    if G.menu:
+-        m = G.menu
+-        n = len(m['opts'])
+-        if k in ('up', 'left'):
+-            m['sel'] = (m['sel'] + n - 1) % n
+-            AU.play('move')
+-        elif k in ('down', 'right', 'tab'):
+-            m['sel'] = (m['sel'] + 1) % n
+-            AU.play('move')
+-        elif k == 'ok':
+-            menu_pick(m['sel'])
+-        return
+-    if G.scene and not G.scene.ended:
+-        G.scene.key(k)
+-
+-
+-def handle_event(e):
+-    if e.type == pygame.QUIT:
+-        G.quit = True
+-    elif e.type == pygame.KEYDOWN:
+-        if e.key == pygame.K_l:
+-            toggle_lang()
+-            return
+-        if e.key == pygame.K_m:
+-            toggle_mute()
+-            return
+-        if e.key in (pygame.K_MINUS, pygame.K_KP_MINUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
+-            step = -0.1 if e.key in (pygame.K_MINUS, pygame.K_KP_MINUS) else 0.1
+-            AU.set_master(AU.master + step)
+-            if AU.muted and step > 0:
+-                AU.set_muted(False)
+-            G.vol_t = 1.6
+-            save_settings()
+-            return
+-        if e.key == pygame.K_F11 or (e.key == pygame.K_RETURN and e.mod & pygame.KMOD_ALT):
+-            pygame.display.toggle_fullscreen()
+-            return
+-        k = KEYMAP.get(e.key)
+-        if k:
+-            G.keys[k] = True
+-            dispatch_key(k)
+-    elif e.type == pygame.KEYUP:
+-        k = KEYMAP.get(e.key)
+-        if k:
+-            G.keys[k] = False
+-    elif e.type == pygame.WINDOWFOCUSLOST:
+-        G.keys = {}
+-    elif e.type == pygame.MOUSEMOTION:
+-        set_mouse(e.pos)
+-        m = G.menu
+-        if m:
+-            for i, r in enumerate(m['rects']):
+-                if r.collidepoint(G.mouse[2], G.mouse[3]) and m['sel'] != i:
+-                    m['sel'] = i
+-                    AU.play('move')
+-        if G.scene:
+-            G.scene.hover(G.mouse[0], G.mouse[1])
+-    elif e.type == pygame.MOUSEWHEEL:
+-        if G.scene and hasattr(G.scene, 'wheel') and not G.dlg and not G.menu:
+-            G.scene.wheel(e.y)
+-    elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+-        set_mouse(e.pos)
+-        click_at(G.mouse[2], G.mouse[3])
+-
+-
+-def set_mouse(pos):
+-    sx, sy = pos
+-    G.mouse[:] = [sx / 2, sy / 2, sx, sy]
+-
+-
+-def click_at(sx, sy):
+-    G.mouse[:] = [sx / 2, sy / 2, sx, sy]
+-    if BTN_LANG.collidepoint(sx, sy):
+-        toggle_lang()
+-        return
+-    if BTN_SND.collidepoint(sx, sy):
+-        toggle_mute()
+-        return
+-    if G.dlg:
+-        advance_dlg()
+-        return
+-    if G.menu:
+-        for i, r in enumerate(G.menu['rects']):
+-            if r.collidepoint(sx, sy):
+-                menu_pick(i)
+-        return
+-    if G.scene and not G.scene.ended:
+-        G.scene.click(sx / 2, sy / 2)
++"""Core: coroutine scheduler, loop helpers, dialogue, menus, HUD, effects,
++save/load and the side-view `explore` scenes."""
++import json
++import math
++import os
++import random
++import sys
++import pygame
++
++import font as FONT
++
++W, H, SW, SH = 320, 180, 640, 360
++
++# ---------------- paths ----------------
++def app_dir():
++    """Folder next to the exe (or the script) for save files."""
++    if getattr(sys, 'frozen', False):
++        return os.path.dirname(sys.executable)
++    return os.path.dirname(os.path.abspath(__file__))
++
++
++def res_path(rel):
++    """Bundled resource path (PyInstaller unpacks into sys._MEIPASS)."""
++    base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
++    return os.path.join(base, rel)
++
++
++import nostalgia_ui as NUI  # series UI kit (GAME/Nostalgia/shared)
++
++# series rule: saves live in %APPDATA%/Nostalgia/THE ONE (old saves next to the exe are copied once)
++DATA_DIR = NUI.data_dir('THE ONE', [app_dir()], ['save.json', 'settings.json'])
++SAVE_FILE = os.path.join(DATA_DIR, 'save.json')
++SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
++
++import web as WEB  # browser build: saves live in localStorage
++if WEB.IS_WEB:
++    DATA_DIR = '/tmp/the-one'
++    WEB.restore_files(DATA_DIR, ['save.json', 'settings.json'])
++    SAVE_FILE = os.path.join(DATA_DIR, 'save.json')
++    SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
++
++# ---------------- colours ----------------
++_ccache = {}
++
++
++def C(c):
++    """'#rrggbb' or 'rgba(r,g,b,a)' or tuple -> RGBA tuple."""
++    if isinstance(c, tuple):
++        return c if len(c) == 4 else (c[0], c[1], c[2], 255)
++    v = _ccache.get(c)
++    if v:
++        return v
++    if c.startswith('#'):
++        n = int(c[1:], 16)
++        v = (n >> 16 & 255, n >> 8 & 255, n & 255, 255)
++    else:
++        parts = c[c.index('(') + 1:c.index(')')].split(',')
++        a = float(parts[3]) if len(parts) > 3 else 1
++        v = (int(parts[0]), int(parts[1]), int(parts[2]), int(round(a * 255)))
++    _ccache[c] = v
++    return v
++
++
++
++UI = dict(navy=NUI.PAL['ink'], navy2=NUI.PAL['ink2'], line=NUI.PAL['paper'], text=NUI.PAL['text'], dim=NUI.PAL['dim'],
++          gold=NUI.PAL['gold'], red=NUI.PAL['red'], green=NUI.PAL['green'], dark=NUI.PAL['shadow'])
++
++
++def R(s, x, y, w, h, c):
++    c = C(c)
++    x, y, w, h = int(round(x)), int(round(y)), int(round(w)), int(round(h))
++    if w <= 0 or h <= 0:
++        return
++    if c[3] >= 255:
++        s.fill(c[:3], (x, y, w, h))
++    else:
++        key = (w, h, c)
++        t = _acache.get(key)
++        if t is None:
++            t = pygame.Surface((w, h), pygame.SRCALPHA)
++            t.fill(c)
++            if len(_acache) > 400:
++                _acache.clear()
++            _acache[key] = t
++        s.blit(t, (x, y))
++
++
++_acache = {}
++
++
++def P(s, x, y, c):
++    R(s, x, y, 1, 1, c)
++
++
++# ---------------- text ----------------
++def L(en, vi):
++    return {'en': en, 'vi': vi}
++
++
++def tr(x):
++    if x is None:
++        return ''
++    if isinstance(x, str):
++        return x
++    return x.get(G.lang) or x['en']
++
++
++def clamp(v, a, b):
++    return a if v < a else b if v > b else v
++
++
++def lerp(a, b, k):
++    return a + (b - a) * k
++
++
++def ease(k):
++    return 2 * k * k if k < 0.5 else 1 - (-2 * k + 2) ** 2 / 2
++
++
++def rnd(a, b):
++    return a + random.random() * (b - a)
++
++
++def sign(v):
++    return (v > 0) - (v < 0)
++
++
++# ---------------- coroutine scheduler ----------------
++class Fut:
++    __slots__ = ('done', 'value')
++
++    def __init__(self):
++        self.done = False
++        self.value = None
++
++    def set(self, v=None):
++        if not self.done:
++            self.done = True
++            self.value = v
++
++    def __await__(self):
++        while not self.done:
++            yield self
++        return self.value
++
++
++class Task:
++    def __init__(self, coro):
++        self.coro = coro
++        self.wait = None
++        self.fut = Fut()
++
++
++TASKS = []
++
++
++def spawn(coro):
++    t = Task(coro)
++    TASKS.append(t)
++    _step_task(t)
++    return t.fut
++
++
++def _step_task(t):
++    progressed = False
++    while True:
++        if t.wait is not None and not t.wait.done:
++            return progressed
++        try:
++            t.wait = t.coro.send(None)
++            progressed = True
++        except StopIteration as e:
++            if t in TASKS:
++                TASKS.remove(t)
++            t.fut.set(e.value)
++            return True
++        except Exception:
++            import traceback
++            traceback.print_exc()
++            log_error(traceback.format_exc())
++            if t in TASKS:
++                TASKS.remove(t)
++            t.fut.set(None)
++            return True
++
++
++def run_tasks():
++    for _ in range(20):
++        any_prog = False
++        for t in list(TASKS):
++            if _step_task(t):
++                any_prog = True
++        if not any_prog:
++            break
++
++
++ERRORS = []
++
++
++def log_error(msg):
++    ERRORS.append(msg)
++    try:
++        with open(os.path.join(app_dir(), 'error-log.txt'), 'a', encoding='utf-8') as f:
++            f.write(msg + '\n')
++    except OSError:
++        pass
++
++
++# ---------------- global state ----------------
++class _G:
++    pass
++
++
++G = _G()
++G.t = 0.0
++G.keys = {}
++G.mouse = [-99, -99, -99, -99]  # art x, art y, screen x, screen y
++G.tweens = []
++G.floats = []
++G.fx = dict(glitch=0, dim=0, rain=0, snow=0, blur=0, sat=0, shake=0, flash=0)
++G.hud = dict(show=False, shown=53, frags=False)
++G.scene = None
++G.dlg = None
++G.menu = None
++G.caption = None
++G.fade = dict(a=1.0, col='#000')
++G.lang = 'vi'  # series rule: Vietnamese first
++G.endings = []
++G.reached = 1  # highest chapter reached, unlocks Chapter select
++G.restart = False  # set by the pause menu: main loop goes back to the title
++G.vol_t = 0.0  # seconds left to show the volume chip
++G.quit = False
++AU = None  # set by main
++
++
++def fresh_state():
++    return dict(battery=53, day=1, fragment_count=0, choice=None, chapter=1, clock='7:00 AM',
++                frags=dict(lotus=False, green=False, xmas=False, straw=False))
++
++
++G.state = fresh_state()
++
++
++def save_game():
++    try:
++        with open(SAVE_FILE, 'w', encoding='utf-8') as f:
++            json.dump(G.state, f, ensure_ascii=False, indent=1)
++    except OSError:
++        pass
++    WEB.keep_file(SAVE_FILE)
++
++
++def load_game():
++    try:
++        with open(SAVE_FILE, encoding='utf-8') as f:
++            s = json.load(f)
++        if s and s.get('chapter'):
++            st = fresh_state()
++            st.update(s)
++            fr = fresh_state()['frags']
++            fr.update(s.get('frags') or {})
++            st['frags'] = fr
++            return st
++    except (OSError, ValueError):
++        pass
++    return None
++
++
++def save_settings():
++    try:
++        with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
++            json.dump(dict(lang=G.lang, endings=G.endings, reached=G.reached, muted=AU.muted if AU else False,
++                           volume=AU.master if AU else 1.0), f)
++    except OSError:
++        pass
++    WEB.keep_file(SETTINGS_FILE)
++
++
++def load_settings():
++    try:
++        with open(SETTINGS_FILE, encoding='utf-8') as f:
++            s = json.load(f)
++        G.lang = 'en' if s.get('lang') == 'en' else 'vi'
++        G.endings = s.get('endings') or []
++        G.reached = int(s.get('reached') or 1)
++        if AU:
++            AU.master = max(0.0, min(1.0, float(s.get('volume', 1.0))))
++            AU.set_muted(bool(s.get('muted')))
++    except (OSError, ValueError):
++        pass
++
++
++# ---------------- tweens ----------------
++def tween(dur, fn=None):
++    f = Fut()
++    G.tweens.append([0.0, max(0.0001, dur), fn, f])
++    if fn:
++        fn(0)
++    return f
++
++
++def wait(s):
++    return tween(s)
++
++
++def fade_to(a, dur=0.8, col=None):
++    if col:
++        G.fade['col'] = col
++    fr = G.fade['a']
++
++    def fn(k):
++        G.fade['a'] = lerp(fr, a, ease(k))
++    return tween(dur, fn)
++
++
++def fx_to(name, v, dur):
++    fr = G.fx[name]
++
++    def fn(k):
++        G.fx[name] = lerp(fr, v, k)
++    return tween(dur, fn)
++
++
++async def gather(*futs):
++    for f in futs:
++        await f
++
++
++# ---------------- battery / clock ----------------
++def set_battery(v):
++    G.state['battery'] = int(clamp(round(v), 0, 100))
++
++
++def float_text(text, x, y, col):
++    G.floats.append([text, x, y, 0.0, col])
++
++
++def drain(n):
++    if not n:
++        return
++    set_battery(G.state['battery'] - n)
++    AU.play('drain')
++    float_text('-%d%%' % n, SW - 46, 40, UI['red'])
++
++
++def charge(n):
++    set_battery(G.state['battery'] + n)
++    AU.play('charge')
++    float_text('+%d%%' % n, SW - 46, 40, UI['green'])
++
++
++def set_clock(s):
++    G.state['clock'] = s
++
++
++# ---------------- dialogue ----------------
++def say(text, name=None, pos='bottom', speed=42):
++    f = Fut()
++    G.dlg = dict(text=text, name=name, pos=pos, n=0.0, t=0.0, fut=f, speed=speed, blip=0)
++    return f
++
++
++async def talk(lines):
++    for l in lines:
++        if isinstance(l, (list, tuple)):
++            await say(l[1], name=l[0])
++        else:
++            await say(l)
++
++
++def advance_dlg():
++    d = G.dlg
++    if not d or d['t'] < 0.12:
++        return
++    n = FONT.length(tr(d['text']))
++    if d['n'] < n:
++        d['n'] = n
++    else:
++        G.dlg = None
++        AU.play('click')
++        d['fut'].set()
++
++
++def choose(opts, question=None, name=None):
++    f = Fut()
++    G.menu = dict(opts=opts, sel=0, fut=f, q=question, name=name, t=0.0, rects=[])
++    return f
++
++
++def menu_pick(i):
++    m = G.menu
++    if not m or m['t'] < 0.15:
++        return
++    G.menu = None
++    AU.play('confirm')
++    m['fut'].set(i)
++
++
++async def title_card(big, small, hold=1.8):
++    await fade_to(1, 0.8)
++    G.caption = dict(big=big, small=small, a=0.0)
++
++    def fin(k):
++        G.caption['a'] = k
++    await tween(0.8, fin)
++    await wait(hold)
++
++    def fout(k):
++        G.caption['a'] = 1 - k
++    await tween(0.7, fout)
++    G.caption = None
++
++
++# ---------------- scenes ----------------
++def hv(h, k, default=None):
++    v = h.get(k, default)
++    return v() if callable(v) and k in ('x', 'y', 'w', 'h', 'at') else v
++
++
++class Scene:
++    """Base class for scenes. Subclasses override draw/draw_ui/update/key/click."""
++    ended = False
++
++    def __init__(self):
++        self.fut = Fut()
++
++    def end(self, v=None):
++        self.ended = True
++        self.fut.set(v)
++
++    def update(self, dt): pass
++    def draw(self, a): pass
++    def draw_ui(self, s): pass
++    def key(self, k): pass
++    def click(self, x, y): pass
++    def hover(self, x, y): pass
++
++
++def run_scene(sc):
++    G.scene = sc
++    if hasattr(sc, 'init'):
++        sc.init()
++    return sc.fut
++
++
++class Explore(Scene):
++    """Side-view room: walk with arrows/click, use hotspots with Space/click."""
++
++    def __init__(self, d):
++        super().__init__()
++        self.d = d
++        self.px = d.get('startX', 40)
++        self.py = d.get('floorY', 150)
++        self.facing = d.get('facing', 1)
++        self.frame = 0
++        self.ft = 0.0
++        self.target = None
++        self.target_f = None
++        self.busy = False
++        self.cam = 0
++        self.walked = 0.0
++        self.width = d.get('width', W)
++        self.v = d.get('vars', {})
++        self.minX = d.get('minX', 8)
++        self.maxX = d.get('maxX', self.width - 8)
++        for z in d.get('zones', []):
++            z['fired'] = False
++
++    def walk_to(self, x):
++        f = Fut()
++        self.target = clamp(x, self.minX, self.maxX)
++        self.target_f = f
++        return f
++
++    def hots(self):
++        return [h for h in self.d.get('hotspots', []) if not h.get('show') or h['show'](self)]
++
++    def hot_cost(self, h):
++        c = h.get('cost', 0)
++        return (c(self) if callable(c) else c) or 0
++
++    def nearest(self):
++        best, bd = None, 1e9
++        for h in self.hots():
++            dd = abs(hv(h, 'x') + hv(h, 'w') / 2 - self.px)
++            if dd < h.get('range', 24) and dd < bd:
++                bd, best = dd, h
++        return best
++
++    def hot_at(self, x, y):
++        wx = x + self.cam
++        for h in reversed(self.hots()):
++            hx, hy, hw, hh = hv(h, 'x'), hv(h, 'y'), hv(h, 'w'), hv(h, 'h')
++            if hx <= wx < hx + hw and hy <= y < hy + hh:
++                return h
++        return None
++
++    def run(self, fn):
++        async def wrapper():
++            self.busy = True
++            self.target = None
++            try:
++                await fn(self)
++            except Exception:
++                import traceback
++                log_error(traceback.format_exc())
++            self.busy = False
++        return spawn(wrapper())
++
++    def use(self, h):
++        if self.busy or self.ended:
++            return
++
++        async def act(sc):
++            at = hv(h, 'at')
++            if at is None:
++                at = hv(h, 'x') + hv(h, 'w') / 2
++            if not h.get('noWalk') and abs(at - self.px) > 2:
++                await self.walk_to(at)
++            cx = hv(h, 'x') + hv(h, 'w') / 2
++            self.facing = h.get('face') or (1 if cx >= self.px else -1)
++            self.frame = 0
++            c = self.hot_cost(h)
++            if c:
++                drain(c)
++            if h.get('act'):
++                await h['act'](self)
++        self.run(act)
++
++    def update(self, dt):
++        d = self.d
++        mv = 0
++        if self.target is not None:
++            diff = self.target - self.px
++            if abs(diff) < 1.5:
++                self.px = self.target
++                self.target = None
++                f, self.target_f = self.target_f, None
++                if f:
++                    f.set()
++            else:
++                mv = sign(diff)
++        elif not self.busy and not self.ended and not G.dlg and not G.menu and not d.get('noWalk'):
++            if G.keys.get('left'):
++                mv = -1
++            elif G.keys.get('right'):
++                mv = 1
++        if mv:
++            nx = clamp(self.px + mv * d.get('speed', 52) * dt, self.minX, self.maxX)
++            moved = abs(nx - self.px)
++            self.px = nx
++            self.facing = mv
++            self.ft += dt
++            fr = int(self.ft * 8) % 4
++            if fr != self.frame and fr in (1, 3):
++                AU.play('step')
++            self.frame = fr
++            if d.get('walkDrain') and not self.busy:
++                self.walked += moved
++                if self.walked >= d['walkDrain']:
++                    self.walked -= d['walkDrain']
++                    drain(1)
++            if moved == 0 and self.target is not None:
++                f, self.target_f = self.target_f, None
++                self.target = None
++                if f:
++                    f.set()
++        else:
++            self.frame = 0
++            self.ft = 0
++        if not self.busy and not self.ended:
++            for z in d.get('zones', []):
++                if z['fired']:
++                    continue
++                hit = self.px <= z['x'] if z.get('dir', 1) < 0 else self.px >= z['x']
++                if hit and (not z.get('when') or z['when'](self)):
++                    z['fired'] = True
++                    self.run(z['act'])
++                    break
++        self.cam = int(round(clamp(self.px - W / 2, 0, self.width - W)))
++        if d.get('update'):
++            d['update'](dt, self)
++
++    def draw(self, a):
++        from art import person
++        d = self.d
++        d['draw'](a, self.cam, self)
++        if not (d.get('hidePlayer') and d['hidePlayer'](self)):
++            look = dict(d['look'](self)) if d.get('look') else {}
++            o = dict(facing=self.facing, frame=self.frame)
++            o.update(look)
++            person(a, int(round(self.px - self.cam)), self.py, o)
++        if d.get('drawFront'):
++            d['drawFront'](a, self.cam, self)
++
++    def draw_ui(self, s):
++        if self.ended:
++            return
++        if self.d.get('drawUI'):
++            self.d['drawUI'](s, self)
++        if self.busy or G.dlg or G.menu:
++            return
++        hov = self.hot_at(G.mouse[0], G.mouse[1])
++        h = hov or self.nearest()
++        if not h:
++            return
++        x, y, w, hh = (hv(h, 'x') - self.cam) * 2, hv(h, 'y') * 2, hv(h, 'w') * 2, hv(h, 'h') * 2
++        brackets(s, x, y, w, hh, UI['gold'] if hov else UI['text'])
++        c = self.hot_cost(h)
++        label = tr(h['label']) + ('  -%d%%' % c if c else '')
++        if not hov:
++            label = '[Space] ' + label
++        lw = FONT.width(label, 2) + 12
++        lx = clamp(x + w / 2 - lw / 2, 4, SW - lw - 4)
++        ly = max(40, y - 26)
++        panel(s, lx, ly, lw, 22, False)
++        FONT.draw(s, label, lx + 6, ly + 7, UI['gold'] if hov else UI['text'], 2)
++
++    def key(self, k):
++        if self.busy or self.ended:
++            return
++        if k in ('ok', 'up'):
++            h = self.nearest()
++            if h:
++                self.use(h)
++
++    def click(self, x, y):
++        if self.busy or self.ended:
++            return
++        h = self.hot_at(x, y)
++        if h:
++            self.use(h)
++        elif not self.d.get('noWalk'):
++            self.walk_to(x + self.cam)
++
++
++def explore(d):
++    sc = Explore(d)
++    G.scene = sc
++    if d.get('init'):
++        d['init'](sc)
++    return sc.fut
++
++
++# ---------------- UI drawing ----------------
++def panel(s, x, y, w, h, dashed):
++    """Series panel: `dashed` (big boxes) gets the full frame, small ones the light chip."""
++    if dashed:
++        NUI.panel(s, x, y, w, h, 1)
++    else:
++        NUI.chip(s, x, y, w, h, 1)
++
++
++def brackets(s, x, y, w, h, col):
++    b, t = 6, 2
++    blink = 1 if int(G.t * 3) % 2 else 0
++    x -= 2 + blink
++    y -= 2 + blink
++    w += 4 + blink * 2
++    h += 4 + blink * 2
++    for r in ((x, y, b, t), (x, y, t, b), (x + w - b, y, b, t), (x + w - t, y, t, b),
++              (x, y + h - t, b, t), (x, y + h - b, t, b), (x + w - b, y + h - t, b, t), (x + w - t, y + h - b, t, b)):
++        s.fill(col, [int(v) for v in r])
++
++
++def down_arrow(s, x, y, col):
++    s.fill(col, (x, y, 10, 2))
++    s.fill(col, (x + 2, y + 2, 6, 2))
++    s.fill(col, (x + 4, y + 4, 2, 2))
++
++
++def dlg_box(s, text, name, n, pos, done):
++    return NUI.dialog_box(s, 1, text, tr(name) if name else None, n, done, G.t, pos=pos)
++
++
++def draw_dialogue(s):
++    d = G.dlg
++    if not d:
++        return
++    full = tr(d['text'])
++    dlg_box(s, full, d['name'], int(d['n']), d['pos'], d['n'] >= FONT.length(full))
++
++
++def draw_menu(s):
++    m = G.menu
++    if not m:
++        return
++    top = SH - 14
++    if m['q']:
++        top = dlg_box(s, tr(m['q']), m['name'], 9999, 'bottom', False)
++    labels = [tr(o) for o in m['opts']]
++    m['rects'] = NUI.choice_list(s, 1, labels, m['sel'], SW - 28, top - 30)
++
++
++def battery_icon(s, x, y, pct):
++    w, h = 34, 14
++    for r in ((x, y, w, 2), (x, y + h - 2, w, 2), (x, y, 2, h), (x + w - 2, y, 2, h), (x + w, y + 4, 3, h - 8)):
++        s.fill(UI['text'], r)
++    col = C('#8fd47a') if pct > 50 else C('#f0c85a') if pct > 20 else C('#f06a5a')
++    fw = int(round((w - 6) * pct / 100))
++    if fw > 0:
++        s.fill(col, (x + 3, y + 3, fw, h - 6))
++
++
++FRAG_ICONS = ['lotus', 'green', 'xmas', 'straw']
++
++
++def draw_hud(s):
++    if not G.hud['show']:
++        return
++    from art import frag_icon
++    b = int(round(G.hud['shown']))
++    clock = G.state.get('clock') or ''
++    # series rule: story HUD sits top-left, system buttons top-right
++    tw, pw = FONT.width(clock, 2), FONT.width('100%', 2)
++    w = tw + pw + 76
++    x, y = 8, 8
++    panel(s, x, y, w, 26, False)
++    FONT.draw(s, clock, x + 10, y + 9, UI['text'], 2)
++    battery_icon(s, x + tw + 22, y + 6, b)
++    low = b <= 20 and int(G.t * 2) % 2 == 0
++    FONT.draw(s, '%d%%' % b, x + tw + 64, y + 9, UI['red'] if low else UI['text'], 2)
++    if G.hud['frags']:
++        fx = x + 6
++        panel(s, fx - 6, y + 32, 4 * 26 + 10, 28, False)
++        for i, k in enumerate(FRAG_ICONS):
++            frag_icon(s, fx + i * 26, y + 36, k, G.state['frags'][k], 2)
++
++
++BTN_SND = pygame.Rect(SW - 36, 8, 28, 26)
++BTN_LANG = pygame.Rect(SW - 108, 8, 66, 26)
++
++
++def draw_buttons(s):
++    panel(s, BTN_LANG.x, BTN_LANG.y, BTN_LANG.w, BTN_LANG.h, False)
++    FONT.draw(s, 'EN', BTN_LANG.x + 9, BTN_LANG.y + 9, UI['gold'] if G.lang == 'en' else UI['dim'], 2)
++    FONT.draw(s, '/', BTN_LANG.x + 31, BTN_LANG.y + 9, UI['dim'], 2)
++    FONT.draw(s, 'VI', BTN_LANG.x + 41, BTN_LANG.y + 9, UI['gold'] if G.lang == 'vi' else UI['dim'], 2)
++    if G.vol_t > 0:
++        t = tr(L('Volume ', 'Âm lượng ')) + '%d%%' % round(AU.master * 100 * (0 if AU.muted else 1))
++        w = FONT.width(t, 1) + 16
++        panel(s, SW - w - 8, 40, w, 18, False)
++        FONT.draw(s, t, SW - w, 46, UI['text'], 1)
++    panel(s, BTN_SND.x, BTN_SND.y, BTN_SND.w, BTN_SND.h, False)
++    FONT.draw(s, '♪', BTN_SND.x + 8, BTN_SND.y + 9, C('#555872') if AU.muted else UI['text'], 2)
++    if AU.muted:
++        s.fill(UI['red'], (BTN_SND.x + 6, BTN_SND.y + 18, 16, 2))
++
++
++def toggle_lang():
++    G.lang = 'vi' if G.lang == 'en' else 'en'
++    save_settings()
++    AU.play('click')
++
++
++def toggle_mute():
++    AU.set_muted(not AU.muted)
++    save_settings()
++
++
++# ---------------- particles ----------------
++RAIN = [[random.random() * (W + 40), random.random() * H, 3 + random.random() * 4, 220 + random.random() * 90] for _ in range(160)]
++SNOW = [[random.random() * W, random.random() * H, 8 + random.random() * 14, random.random() * 6, 2 if random.random() < 0.25 else 1] for _ in range(90)]
++_rain_col = None
++
++
++def draw_particles(a, dt):
++    global _rain_col
++    if G.fx['rain'] > 0:
++        if _rain_col is None:
++            _rain_col = C('rgba(170,185,220,0.55)')
++        n = int(len(RAIN) * G.fx['rain'])
++        drop = pygame.Surface((1, 7), pygame.SRCALPHA)
++        drop.fill(_rain_col)
++        for i in range(n):
++            r = RAIN[i]
++            r[1] += r[3] * dt
++            r[0] -= r[3] * 0.18 * dt
++            if r[1] > H:
++                r[1] = -r[2]
++                r[0] = random.random() * (W + 40)
++            a.blit(drop, (int(r[0]), int(r[1])), (0, 0, 1, int(r[2])))
++            if 150 < r[1] < 152 + r[3] * dt:
++                a.blit(drop, (int(r[0]) - 1, 156 + i % 20), (0, 0, 1, 1))
++    if G.fx['snow'] > 0:
++        n = int(len(SNOW) * G.fx['snow'])
++        for i in range(n):
++            f = SNOW[i]
++            f[1] += f[2] * dt
++            f[3] += dt
++            if f[1] > H:
++                f[1] = -2
++                f[0] = random.random() * W
++            a.fill((251, 246, 240), (int(f[0] + math.sin(f[3]) * 3), int(f[1]), f[4], f[4]))
++
++
++# ---------------- update / render ----------------
++def update(dt):
++    G.t += dt
++    for tw in list(G.tweens):
++        tw[0] += dt
++        k = min(1.0, tw[0] / tw[1])
++        if tw[2]:
++            tw[2](k)
++        if k >= 1:
++            if tw in G.tweens:
++                G.tweens.remove(tw)
++            tw[3].set()
++    d = G.dlg
++    if d:
++        d['t'] += dt
++        n = FONT.length(tr(d['text']))
++        if d['n'] < n:
++            d['n'] = min(n, d['n'] + d['speed'] * dt)
++            bn = int(d['n'] / 2)
++            if bn != d['blip']:
++                d['blip'] = bn
++                AU.play('blip')
++    if d and G.dlg is d and d['t'] > 0.08 and pygame.key.get_mods() & pygame.KMOD_CTRL:
++        G.dlg = None  # series rule: hold Ctrl to skip through dialogue
++        d['fut'].set()
++    if G.menu:
++        G.menu['t'] += dt
++    if G.scene:
++        G.scene.update(dt)
++    target, sh = G.state['battery'], G.hud['shown']
++    if abs(target - sh) > 0.05:
++        G.hud['shown'] = sh + clamp(target - sh, -18 * dt, 18 * dt) * (3 if abs(target - sh) > 20 else 1)
++    else:
++        G.hud['shown'] = target
++    for f in list(G.floats):
++        f[3] += dt
++        if f[3] > 1.4:
++            G.floats.remove(f)
++    if G.fx['flash'] > 0:
++        G.fx['flash'] = max(0, G.fx['flash'] - dt * 2)
++    G.vol_t = max(0.0, G.vol_t - dt)
++    run_tasks()
++    AU.update()
++
++
++ART = None
++_overlay_cache = {}
++
++
++def _overlay(col, alpha):
++    key = (col, int(alpha * 255))
++    o = _overlay_cache.get(key)
++    if o is None:
++        o = pygame.Surface((SW, SH))
++        o.fill(col)
++        o.set_alpha(int(alpha * 255))
++        if len(_overlay_cache) > 600:
++            _overlay_cache.clear()
++        _overlay_cache[key] = o
++    return o
++
++
++def render(S, dt):
++    global ART
++    if ART is None:
++        ART = pygame.Surface((W, H))
++    a = ART
++    a.fill((0, 0, 0))
++    if G.scene:
++        G.scene.draw(a)
++    draw_particles(a, dt)
++    S.fill((0, 0, 0))
++    fx = G.fx
++    big = pygame.transform.scale(a, (SW, SH))
++    if fx['blur'] > 0:
++        k = 1 + fx['blur'] * 5
++        small = pygame.transform.smoothscale(a, (max(8, int(W / k)), max(8, int(H / k))))
++        big = pygame.transform.smoothscale(small, (SW, SH))
++    if fx['sat'] > 0:
++        b2 = big.copy()
++        # vivid: deepen colours (multiply) then add a little glow back
++        big.blit(b2, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
++        b2.set_alpha(int(min(1, fx['sat']) * 70))
++        big.blit(b2, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
++        tmp = b2.copy()
++        tmp.set_alpha(int(255 * (1 - min(1, fx['sat']) * 0.6)))
++        big.blit(tmp, (0, 0))
++    ox = oy = 0
++    if fx['shake'] > 0:
++        ox = int(round(rnd(-1, 1) * fx['shake'])) * 2
++        oy = int(round(rnd(-1, 1) * fx['shake'])) * 2
++    S.blit(big, (ox, oy))
++    if fx['glitch'] > 0:
++        draw_glitch(S, big, fx['glitch'])
++    if fx['dim'] > 0:
++        S.blit(_overlay((4, 5, 14), fx['dim']), (0, 0))
++    if fx['flash'] > 0:
++        S.blit(_overlay((255, 250, 240), fx['flash']), (0, 0))
++    if G.scene:
++        G.scene.draw_ui(S)
++    draw_hud(S)
++    for f in G.floats:
++        FONT.draw(S, f[0], f[1], f[2] + f[3] * 18, f[4], 2)
++    if G.fade['a'] > 0.001:
++        S.blit(_overlay(C(G.fade['col'])[:3], G.fade['a']), (0, 0))
++    if G.caption:
++        draw_caption(S)
++    draw_dialogue(S)
++    draw_menu(S)
++    draw_buttons(S)
++
++
++def draw_caption(S):
++    c = G.caption
++    alpha = int(clamp(c['a'], 0, 1) * 255)
++    if alpha <= 0:
++        return
++    dark = C(G.fade['col'])[:3] == (0, 0, 0)
++    NUI.caption(S, 1, tr(c['big']), tr(c['small']) if c.get('small') else None, alpha, light=not dark)
++
++
++def draw_glitch(S, big, g):
++    n = 3 + int(g * 10)
++    for _ in range(n):
++        if random.random() > g + 0.15:
++            continue
++        y = random.randrange(H)
++        h = 1 + int(random.random() * 14 * g)
++        off = int(round((random.random() - 0.5) * 40 * g))
++        S.blit(big, (off * 2, y * 2), (0, y * 2, SW, h * 2))
++    if random.random() < g * 0.6:
++        b2 = big.copy()
++        b2.set_alpha(int(64 * g))
++        S.blit(b2, (int(rnd(-6, 6)) * 2, 0), special_flags=pygame.BLEND_RGB_ADD)
++    cols = [(255, 60, 120), (60, 255, 220), (255, 255, 255)]
++    for i in range(int(4 * g)):
++        bar = pygame.Surface((SW, 2 + random.randrange(6) * 2))
++        bar.fill(cols[i % 3])
++        bar.set_alpha(55)
++        S.blit(bar, (0, random.randrange(SH // 2) * 2))
++
++
++# ---------------- input ----------------
++KEYMAP = {pygame.K_LEFT: 'left', pygame.K_a: 'left', pygame.K_RIGHT: 'right', pygame.K_d: 'right',
++          pygame.K_UP: 'up', pygame.K_w: 'up', pygame.K_DOWN: 'down', pygame.K_s: 'down',
++          pygame.K_SPACE: 'ok', pygame.K_RETURN: 'ok', pygame.K_KP_ENTER: 'ok', pygame.K_z: 'ok', pygame.K_e: 'ok',
++          pygame.K_ESCAPE: 'back', pygame.K_TAB: 'tab',
++          pygame.K_BACKSPACE: 'back'}
++for _d in range(10):
++    KEYMAP[getattr(pygame, 'K_%d' % _d)] = str(_d)
++    KEYMAP[getattr(pygame, 'K_KP%d' % _d)] = str(_d)
++
++
++async def pause_menu():
++    c = await choose([L('Keep playing', 'Chơi tiếp'), L('Back to title', 'Về màn hình tiêu đề')],
++                     L('Paused. Progress is kept from the start of this chapter.',
++                       'Tạm dừng. Tiến độ được lưu từ đầu chương này.'))
++    if c == 1:
++        G.restart = True
++
++
++def dispatch_key(k):
++    if (k == 'back' and not G.dlg and not G.menu and isinstance(G.scene, Explore)
++            and not G.scene.busy and not G.scene.ended):
++        spawn(pause_menu())
++        return
++    if G.dlg:
++        if k == 'ok':
++            advance_dlg()
++        return
++    if G.menu:
++        m = G.menu
++        n = len(m['opts'])
++        if k in ('up', 'left'):
++            m['sel'] = (m['sel'] + n - 1) % n
++            AU.play('move')
++        elif k in ('down', 'right', 'tab'):
++            m['sel'] = (m['sel'] + 1) % n
++            AU.play('move')
++        elif k == 'ok':
++            menu_pick(m['sel'])
++        return
++    if G.scene and not G.scene.ended:
++        G.scene.key(k)
++
++
++def handle_event(e):
++    if e.type == pygame.QUIT:
++        G.quit = True
++    elif e.type == pygame.KEYDOWN:
++        if e.key == pygame.K_l:
++            toggle_lang()
++            return
++        if e.key == pygame.K_m:
++            toggle_mute()
++            return
++        if e.key in (pygame.K_MINUS, pygame.K_KP_MINUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
++            step = -0.1 if e.key in (pygame.K_MINUS, pygame.K_KP_MINUS) else 0.1
++            AU.set_master(AU.master + step)
++            if AU.muted and step > 0:
++                AU.set_muted(False)
++            G.vol_t = 1.6
++            save_settings()
++            return
++        if e.key == pygame.K_F11 or (e.key == pygame.K_RETURN and e.mod & pygame.KMOD_ALT):
++            try:
++                if WEB.IS_WEB:
++                    doc = WEB.window().document
++                    if doc.fullscreenElement:
++                        doc.exitFullscreen()
++                    else:
++                        doc.documentElement.requestFullscreen()
++                else:
++                    pygame.display.toggle_fullscreen()
++            except Exception:
++                pass
++            return
++        k = KEYMAP.get(e.key)
++        if k:
++            G.keys[k] = True
++            dispatch_key(k)
++    elif e.type == pygame.KEYUP:
++        k = KEYMAP.get(e.key)
++        if k:
++            G.keys[k] = False
++    elif e.type == pygame.WINDOWFOCUSLOST:
++        G.keys = {}
++    elif e.type == pygame.MOUSEMOTION:
++        set_mouse(e.pos)
++        m = G.menu
++        if m:
++            for i, r in enumerate(m['rects']):
++                if r.collidepoint(G.mouse[2], G.mouse[3]) and m['sel'] != i:
++                    m['sel'] = i
++                    AU.play('move')
++        if G.scene:
++            G.scene.hover(G.mouse[0], G.mouse[1])
++    elif e.type == pygame.MOUSEWHEEL:
++        if G.scene and hasattr(G.scene, 'wheel') and not G.dlg and not G.menu:
++            G.scene.wheel(e.y)
++    elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
++        set_mouse(e.pos)
++        click_at(G.mouse[2], G.mouse[3])
++
++
++MOUSE_SCALE = [1.0, 1.0]  # browser: canvas pixels -> 640x360 game pixels (set in main)
++
++
++def set_mouse(pos):
++    sx, sy = pos[0] * MOUSE_SCALE[0], pos[1] * MOUSE_SCALE[1]
++    G.mouse[:] = [sx / 2, sy / 2, sx, sy]
++
++
++def click_at(sx, sy):
++    G.mouse[:] = [sx / 2, sy / 2, sx, sy]
++    if BTN_LANG.collidepoint(sx, sy):
++        toggle_lang()
++        return
++    if BTN_SND.collidepoint(sx, sy):
++        toggle_mute()
++        return
++    if G.dlg:
++        advance_dlg()
++        return
++    if G.menu:
++        for i, r in enumerate(G.menu['rects']):
++            if r.collidepoint(sx, sy):
++                menu_pick(i)
++        return
++    if G.scene and not G.scene.ended:
++        G.scene.click(sx / 2, sy / 2)
+--- desktop/main.py
++++ web/main.py
+@@ -1,297 +1,320 @@
+-"""THE ONE: entry point: window, title screen and chapter flow."""
+-import os
+-import sys
+-import pygame
+-
+-import font as FONT
+-import engine as E
+-from engine import (G, R, P, C, W, H, SW, SH, UI, L, tr, Scene, run_scene, fade_to, spawn, panel, save_game,
+-                    load_game, fresh_state, load_settings, toggle_lang, handle_event, update, render, save_settings)
+-from art import cached, grad_v, dith, rng, soft_glow, sparkle, lotus_icon
+-from audio import Audio
+-import story
+-
+-
+-def title_bg(a):
+-    R(a, 0, 0, W, H, '#6f6644'); dith(a, 0, 0, W, H, '#7c7350', 0.35)
+-    dith(a, 0, 0, 40, H, '#5a5236', 0.5); dith(a, 280, 0, 40, H, '#5a5236', 0.5)
+-    R(a, 52, 14, 216, 112, '#4f4830'); R(a, 56, 18, 208, 104, '#5f5838')
+-    grad_v(a, 60, 22, 200, 98, ['#c7d3d6', '#e2dcc8', '#efd5b0', '#f2cb9c'])
+-    r = rng(4)
+-    for _ in range(9):
+-        x, y = 60 + r() * 180, 30 + r() * 30
+-        R(a, x, y, 18 + r() * 20, 3, '#f6efe2'); R(a, x + 4, y - 2, 10, 2, '#f6efe2')
+-    x = 60
+-    while x < 260:
+-        w, h = 8 + int(r() * 14), 10 + int(r() * 24)
+-        R(a, x, 120 - h, min(w, 260 - x), h, '#a6b6b8' if r() < 0.5 else '#98aaae')
+-        x += w
+-    for i in range(4):
+-        R(a, 60, 22 + i * 4, 200, 2, '#8a8462')
+-    R(a, 158, 22, 4, 98, '#5f5838')
+-    R(a, 48, 122, 224, 6, '#4f4830')
+-    R(a, 0, 134, W, 46, '#5d6a86'); R(a, 0, 134, W, 3, '#7d8aa6'); dith(a, 0, 140, W, 40, '#4f5a74', 0.4)
+-    R(a, 70, 112, 12, 22, '#9aa8c0'); R(a, 71, 113, 10, 20, '#b8c4d8'); R(a, 75, 104, 2, 12, '#4a7a4a')
+-    lotus_icon(a, 69, 92, 2)
+-    R(a, 102, 128, 14, 6, '#c99a46'); R(a, 103, 127, 12, 1, '#e2bc6a'); R(a, 108, 126, 2, 1, '#a8823c')
+-    import math
+-    for i in range(18):
+-        P(a, 116 + i, 131 + round(math.sin(i / 3)), '#a8823c')
+-    soft_glow(a, 76, 100, 34, '#fff4dc', 0.4)
+-
+-
+-PARTS = [L('A Usual Day', 'Một ngày bình thường'), L('The Encounter', 'Cuộc gặp gỡ'),
+-         L('Her Wedding', 'Đám cưới của cô ấy'), L('Fragments of 9/1', 'Mảnh vỡ của lớp 9/1'),
+-         L('The Choice', 'Lựa chọn')]
+-
+-
+-class TitleScreen(Scene):
+-    """Series title layout: big title, subtitle, series line, menu list (see Nostalgia/SERIES.md)."""
+-
+-    def init(self):
+-        self.save = load_game()
+-        self.mode = 'main'
+-        self.sel = 1 if self.save else 0
+-        self.rects = []
+-        G.hud['show'] = False
+-        G.fade['col'] = '#000'
+-        spawn(_fade_in())
+-        E.AU.music('title')
+-
+-    def items(self):
+-        if self.mode == 'parts':
+-            l = [(('part', i + 1), L('Chapter %d  %s' % (i + 1, p['en']),
+-                                     'Chương %d  %s' % (i + 1, p['vi'])))
+-                 for i, p in enumerate(PARTS)]
+-            l.append(('back', L('Back', 'Quay lại')))
+-            return l
+-        l = [('new', L('Start', 'Bắt đầu'))]
+-        if self.save:
+-            ch = self.save['chapter']
+-            l.append(('cont', L('Continue, chapter %d' % ch, 'Tiếp tục chương %d' % ch)))
+-        l.append(('parts', L('Chapter select', 'Chọn chương')))
+-        l.append(('lang', L('Language: English', 'Ngôn ngữ: Tiếng Việt')))
+-        l.append(('quit', L('Quit', 'Thoát')))
+-        return l
+-
+-    def locked(self):
+-        if self.mode != 'parts':
+-            return ()
+-        return tuple(i for i in range(len(PARTS)) if i + 1 > G.reached)
+-
+-    def draw(self, a):
+-        a.blit(cached('title', W, H, title_bg), (0, 0))
+-        if int(G.t * 1.5) % 2:
+-            sparkle(a, 109, 126, G.t)
+-
+-    def draw_ui(self, s):
+-        E.NUI.title_block(s, 1, 'THE ONE', None,
+-                          'Nostalgia', 46)
+-        labels = [tr(x[1]) for x in self.items()]
+-        self.rects = E.NUI.choice_list(s, 1, labels, self.sel, SW - 36, SH - 34, self.locked())
+-        if self.mode == 'parts':
+-            hint = tr(L('Up/Down choose   Enter play   Esc back', '↑ ↓ chọn   Enter chơi   Esc quay lại'))
+-        else:
+-            hint = tr(L('Up/Down choose   Enter   L language   M sound   F11 fullscreen',
+-                        '↑ ↓ chọn   Enter   L ngôn ngữ   M âm thanh   F11 toàn màn hình'))
+-        E.NUI.hint_bar(s, 1, hint)
+-        if G.endings:
+-            e = tr(L('Endings found: ', 'Kết thúc đã mở: ')) + '%d/3' % len(G.endings)
+-            FONT.draw(s, e, 14, 48, UI['dim'], 1)
+-
+-    def back(self):
+-        self.mode, self.sel = 'main', 2 if self.save else 1
+-
+-    def pick(self, i):
+-        l = self.items()
+-        if i >= len(l) or i in self.locked():
+-            E.AU.play('move')
+-            return
+-        E.AU.play('confirm')
+-        id_ = l[i][0]
+-        if id_ == 'lang':
+-            toggle_lang()
+-            return
+-        if id_ == 'parts':
+-            self.mode, self.sel = 'parts', 0
+-            return
+-        if id_ == 'back':
+-            self.back()
+-            return
+-        self.end(id_)
+-
+-    def key(self, k):
+-        n = len(self.items())
+-        if k == 'up':
+-            self.sel = (self.sel + n - 1) % n
+-            E.AU.play('move')
+-        elif k in ('down', 'tab'):
+-            self.sel = (self.sel + 1) % n
+-            E.AU.play('move')
+-        elif k == 'ok':
+-            self.pick(self.sel)
+-        elif k == 'back' and self.mode == 'parts':
+-            self.back()
+-        elif k in ('left', 'right') and self.items()[self.sel][0] == 'lang':
+-            toggle_lang()
+-
+-    def hover(self, x, y):
+-        for i, r in enumerate(self.rects):
+-            if r.collidepoint(x * 2, y * 2) and i != self.sel:
+-                self.sel = i
+-                E.AU.play('move')
+-
+-    def click(self, x, y):
+-        for i, r in enumerate(self.rects):
+-            if r.collidepoint(x * 2, y * 2):
+-                self.sel = i
+-                self.pick(i)
+-
+-
+-async def _fade_in():
+-    await fade_to(0, 1.2)
+-
+-
+-def reset_fx():
+-    for k in G.fx:
+-        G.fx[k] = 0
+-    G.caption = None
+-    G.dlg = None
+-    G.menu = None
+-    G.hud['frags'] = False
+-
+-
+-async def play(frm):
+-    for c in range(frm, 6):
+-        G.state['chapter'] = c
+-        if c > G.reached:
+-            G.reached = c
+-            save_settings()
+-        save_game()
+-        reset_fx()
+-        await story.CHAPTERS[c - 1]()
+-
+-
+-async def flow(start_part=None, mp3=None):
+-    if mp3 is not None:  # test hook: open her music player directly (--mp3 / --mp3=N plays song N)
+-        import dream
+-        p = dream.MP3Player()
+-        G.fade['a'] = 0
+-        f = run_scene(p)
+-        if mp3 >= 0:
+-            p.start(mp3)
+-        await f
+-    if start_part:
+-        G.state = load_game() or fresh_state()
+-        await play(start_part)
+-    while True:
+-        reset_fx()
+-        r = await run_scene(TitleScreen())
+-        if r == 'quit':
+-            G.quit = True
+-            return
+-        await fade_to(1, 0.8)
+-        if r == 'new':
+-            G.state = fresh_state()
+-            await play(1)
+-        elif isinstance(r, tuple):  # chapter select
+-            G.state = fresh_state()
+-            await play(r[1])
+-        else:
+-            G.state = load_game() or fresh_state()
+-            await play(G.state['chapter'])
+-
+-
+-def make_icon():
+-    """Series app icon: the game's guiding object on 32x32 (THE TICKET: the 11:11 ticket).
+-    THE ONE: her lotus pocket watch."""
+-    s = pygame.Surface((32, 32), pygame.SRCALPHA)
+-    ink, gold, gold_l, paper = C('#2a2230'), C('#c99a46'), C('#e2bc6a'), C('#f3e6c4')
+-    s.fill(ink, (13, 0, 6, 5))
+-    s.fill(gold, (14, 1, 4, 3))
+-    s.fill(gold_l, (14, 1, 4, 1))
+-    pygame.draw.circle(s, ink, (16, 18), 14)
+-    pygame.draw.circle(s, gold, (16, 18), 13)
+-    pygame.draw.circle(s, gold_l, (15, 17), 12)
+-    pygame.draw.circle(s, ink, (16, 18), 11)
+-    pygame.draw.circle(s, paper, (16, 18), 10)
+-    for x, y in ((16, 9), (16, 27), (7, 18), (25, 18)):
+-        s.set_at((x, y), C('#9a7a55'))
+-    lotus_icon(s, 9, 11, 2)
+-    return s
+-
+-
+-def main():
+-    pygame.init()
+-    pygame.display.set_caption('THE ONE')
+-    screen = pygame.display.set_mode((SW, SH), pygame.SCALED | pygame.RESIZABLE)
+-    try:  # series rule: open at 1280x720 (art 320x180 x4) when the desktop has room
+-        dw, dh = pygame.display.get_desktop_sizes()[0]
+-        if dw >= 1300 and dh >= 780:
+-            win = pygame.Window.from_display_module()
+-            win.size = (SW * 2, SH * 2)
+-            win.position = pygame.WINDOWPOS_CENTERED
+-    except (AttributeError, IndexError, pygame.error):
+-        pass
+-    try:
+-        pygame.display.set_icon(make_icon())
+-    except pygame.error:
+-        pass
+-    clean_temp()
+-    E.AU = Audio()
+-    load_settings()
+-    start = None
+-    mp3 = None
+-    for arg in sys.argv[1:]:
+-        if arg.startswith('--mp3'):
+-            mp3 = int(arg.split('=')[1]) if '=' in arg else -1
+-        if arg.startswith('--part='):
+-            start = int(arg.split('=')[1])
+-        elif arg == '--vi':
+-            G.lang = 'vi'
+-    spawn(flow(start, mp3))
+-    clock = pygame.time.Clock()
+-    while not G.quit:
+-        dt = min(0.05, clock.tick(60) / 1000)
+-        for e in pygame.event.get():
+-            handle_event(e)
+-        update(dt)
+-        if G.restart:  # pause menu: drop the running chapter and show the title again
+-            back_to_title()
+-        render(screen, dt)
+-        pygame.display.flip()
+-    if hasattr(G.scene, 'stop'):
+-        G.scene.stop()  # closes a playing video and deletes its temp audio
+-    save_settings()
+-    pygame.quit()
+-
+-
+-def back_to_title():
+-    G.restart = False
+-    if hasattr(G.scene, 'stop'):
+-        G.scene.stop()
+-    E.TASKS.clear()
+-    G.tweens.clear()
+-    reset_fx()
+-    G.scene = None
+-    G.hud['show'] = False
+-    G.fade['a'] = 1.0
+-    G.fade['col'] = '#000'
+-    E.AU.stop_music(True)
+-    E.AU.rain(False)
+-    spawn(flow())
+-
+-
+-def clean_temp():
+-    """Remove soundtrack WAVs left behind if the game was killed mid-song."""
+-    import glob
+-    import tempfile
+-    for f in glob.glob(os.path.join(tempfile.gettempdir(), 'theone_*.wav')):
+-        try:
+-            os.remove(f)
+-        except OSError:
+-            pass
+-
+-
+-if __name__ == '__main__':
+-    main()
++"""THE ONE: entry point: window, title screen and chapter flow."""
++import asyncio
++import os
++import sys
++import pygame
++
++import font as FONT
++import engine as E
++from engine import (G, R, P, C, W, H, SW, SH, UI, L, tr, Scene, run_scene, fade_to, spawn, panel, save_game,
++                    load_game, fresh_state, load_settings, toggle_lang, handle_event, update, render, save_settings)
++from art import cached, grad_v, dith, rng, soft_glow, sparkle, lotus_icon
++from audio import Audio
++import story
++
++
++def title_bg(a):
++    R(a, 0, 0, W, H, '#6f6644'); dith(a, 0, 0, W, H, '#7c7350', 0.35)
++    dith(a, 0, 0, 40, H, '#5a5236', 0.5); dith(a, 280, 0, 40, H, '#5a5236', 0.5)
++    R(a, 52, 14, 216, 112, '#4f4830'); R(a, 56, 18, 208, 104, '#5f5838')
++    grad_v(a, 60, 22, 200, 98, ['#c7d3d6', '#e2dcc8', '#efd5b0', '#f2cb9c'])
++    r = rng(4)
++    for _ in range(9):
++        x, y = 60 + r() * 180, 30 + r() * 30
++        R(a, x, y, 18 + r() * 20, 3, '#f6efe2'); R(a, x + 4, y - 2, 10, 2, '#f6efe2')
++    x = 60
++    while x < 260:
++        w, h = 8 + int(r() * 14), 10 + int(r() * 24)
++        R(a, x, 120 - h, min(w, 260 - x), h, '#a6b6b8' if r() < 0.5 else '#98aaae')
++        x += w
++    for i in range(4):
++        R(a, 60, 22 + i * 4, 200, 2, '#8a8462')
++    R(a, 158, 22, 4, 98, '#5f5838')
++    R(a, 48, 122, 224, 6, '#4f4830')
++    R(a, 0, 134, W, 46, '#5d6a86'); R(a, 0, 134, W, 3, '#7d8aa6'); dith(a, 0, 140, W, 40, '#4f5a74', 0.4)
++    R(a, 70, 112, 12, 22, '#9aa8c0'); R(a, 71, 113, 10, 20, '#b8c4d8'); R(a, 75, 104, 2, 12, '#4a7a4a')
++    lotus_icon(a, 69, 92, 2)
++    R(a, 102, 128, 14, 6, '#c99a46'); R(a, 103, 127, 12, 1, '#e2bc6a'); R(a, 108, 126, 2, 1, '#a8823c')
++    import math
++    for i in range(18):
++        P(a, 116 + i, 131 + round(math.sin(i / 3)), '#a8823c')
++    soft_glow(a, 76, 100, 34, '#fff4dc', 0.4)
++
++
++PARTS = [L('A Usual Day', 'Một ngày bình thường'), L('The Encounter', 'Cuộc gặp gỡ'),
++         L('Her Wedding', 'Đám cưới của cô ấy'), L('Fragments of 9/1', 'Mảnh vỡ của lớp 9/1'),
++         L('The Choice', 'Lựa chọn')]
++
++
++class TitleScreen(Scene):
++    """Series title layout: big title, subtitle, series line, menu list (see Nostalgia/SERIES.md)."""
++
++    def init(self):
++        self.save = load_game()
++        self.mode = 'main'
++        self.sel = 1 if self.save else 0
++        self.rects = []
++        G.hud['show'] = False
++        G.fade['col'] = '#000'
++        spawn(_fade_in())
++        E.AU.music('title')
++
++    def items(self):
++        if self.mode == 'parts':
++            l = [(('part', i + 1), L('Chapter %d  %s' % (i + 1, p['en']),
++                                     'Chương %d  %s' % (i + 1, p['vi'])))
++                 for i, p in enumerate(PARTS)]
++            l.append(('back', L('Back', 'Quay lại')))
++            return l
++        l = [('new', L('Start', 'Bắt đầu'))]
++        if self.save:
++            ch = self.save['chapter']
++            l.append(('cont', L('Continue, chapter %d' % ch, 'Tiếp tục chương %d' % ch)))
++        l.append(('parts', L('Chapter select', 'Chọn chương')))
++        l.append(('lang', L('Language: English', 'Ngôn ngữ: Tiếng Việt')))
++        l.append(('quit', L('Quit', 'Thoát')))
++        return l
++
++    def locked(self):
++        if self.mode != 'parts':
++            return ()
++        return tuple(i for i in range(len(PARTS)) if i + 1 > G.reached)
++
++    def draw(self, a):
++        a.blit(cached('title', W, H, title_bg), (0, 0))
++        if int(G.t * 1.5) % 2:
++            sparkle(a, 109, 126, G.t)
++
++    def draw_ui(self, s):
++        E.NUI.title_block(s, 1, 'THE ONE', None,
++                          'Nostalgia', 46)
++        labels = [tr(x[1]) for x in self.items()]
++        self.rects = E.NUI.choice_list(s, 1, labels, self.sel, SW - 36, SH - 34, self.locked())
++        if self.mode == 'parts':
++            hint = tr(L('Up/Down choose   Enter play   Esc back', '↑ ↓ chọn   Enter chơi   Esc quay lại'))
++        else:
++            hint = tr(L('Up/Down choose   Enter   L language   M sound   F11 fullscreen',
++                        '↑ ↓ chọn   Enter   L ngôn ngữ   M âm thanh   F11 toàn màn hình'))
++        E.NUI.hint_bar(s, 1, hint)
++        if G.endings:
++            e = tr(L('Endings found: ', 'Kết thúc đã mở: ')) + '%d/3' % len(G.endings)
++            FONT.draw(s, e, 14, 48, UI['dim'], 1)
++
++    def back(self):
++        self.mode, self.sel = 'main', 2 if self.save else 1
++
++    def pick(self, i):
++        l = self.items()
++        if i >= len(l) or i in self.locked():
++            E.AU.play('move')
++            return
++        E.AU.play('confirm')
++        id_ = l[i][0]
++        if id_ == 'lang':
++            toggle_lang()
++            return
++        if id_ == 'parts':
++            self.mode, self.sel = 'parts', 0
++            return
++        if id_ == 'back':
++            self.back()
++            return
++        self.end(id_)
++
++    def key(self, k):
++        n = len(self.items())
++        if k == 'up':
++            self.sel = (self.sel + n - 1) % n
++            E.AU.play('move')
++        elif k in ('down', 'tab'):
++            self.sel = (self.sel + 1) % n
++            E.AU.play('move')
++        elif k == 'ok':
++            self.pick(self.sel)
++        elif k == 'back' and self.mode == 'parts':
++            self.back()
++        elif k in ('left', 'right') and self.items()[self.sel][0] == 'lang':
++            toggle_lang()
++
++    def hover(self, x, y):
++        for i, r in enumerate(self.rects):
++            if r.collidepoint(x * 2, y * 2) and i != self.sel:
++                self.sel = i
++                E.AU.play('move')
++
++    def click(self, x, y):
++        for i, r in enumerate(self.rects):
++            if r.collidepoint(x * 2, y * 2):
++                self.sel = i
++                self.pick(i)
++
++
++async def _fade_in():
++    await fade_to(0, 1.2)
++
++
++def reset_fx():
++    for k in G.fx:
++        G.fx[k] = 0
++    G.caption = None
++    G.dlg = None
++    G.menu = None
++    G.hud['frags'] = False
++
++
++async def play(frm):
++    for c in range(frm, 6):
++        G.state['chapter'] = c
++        if c > G.reached:
++            G.reached = c
++            save_settings()
++        save_game()
++        reset_fx()
++        await story.CHAPTERS[c - 1]()
++
++
++async def flow(start_part=None, mp3=None):
++    if mp3 is not None:  # test hook: open her music player directly (--mp3 / --mp3=N plays song N)
++        import dream
++        p = dream.MP3Player()
++        G.fade['a'] = 0
++        f = run_scene(p)
++        if mp3 >= 0:
++            p.start(mp3)
++        await f
++    if start_part:
++        G.state = load_game() or fresh_state()
++        await play(start_part)
++    while True:
++        reset_fx()
++        r = await run_scene(TitleScreen())
++        if r == 'quit':
++            G.quit = True
++            return
++        await fade_to(1, 0.8)
++        if r == 'new':
++            G.state = fresh_state()
++            await play(1)
++        elif isinstance(r, tuple):  # chapter select
++            G.state = fresh_state()
++            await play(r[1])
++        else:
++            G.state = load_game() or fresh_state()
++            await play(G.state['chapter'])
++
++
++def make_icon():
++    """Series app icon: the game's guiding object on 32x32 (THE TICKET: the 11:11 ticket).
++    THE ONE: her lotus pocket watch."""
++    s = pygame.Surface((32, 32), pygame.SRCALPHA)
++    ink, gold, gold_l, paper = C('#2a2230'), C('#c99a46'), C('#e2bc6a'), C('#f3e6c4')
++    s.fill(ink, (13, 0, 6, 5))
++    s.fill(gold, (14, 1, 4, 3))
++    s.fill(gold_l, (14, 1, 4, 1))
++    pygame.draw.circle(s, ink, (16, 18), 14)
++    pygame.draw.circle(s, gold, (16, 18), 13)
++    pygame.draw.circle(s, gold_l, (15, 17), 12)
++    pygame.draw.circle(s, ink, (16, 18), 11)
++    pygame.draw.circle(s, paper, (16, 18), 10)
++    for x, y in ((16, 9), (16, 27), (7, 18), (25, 18)):
++        s.set_at((x, y), C('#9a7a55'))
++    lotus_icon(s, 9, 11, 2)
++    return s
++
++
++async def main():
++    pygame.init()
++    pygame.display.set_caption('THE ONE')
++    display = None
++    if sys.platform == 'emscripten':  # browser: draw at 640x360, then scale to whatever canvas the page gives
++        display = pygame.display.set_mode((SW * 2, SH * 2))  # the page's canvas is 1280x720
++        screen = display if display.get_size() == (SW, SH) else pygame.Surface((SW, SH))
++        E.MOUSE_SCALE[:] = [SW / display.get_width(), SH / display.get_height()]
++    else:
++        screen = pygame.display.set_mode((SW, SH), pygame.SCALED | pygame.RESIZABLE)
++    try:  # series rule: open at 1280x720 (art 320x180 x4) when the desktop has room
++        dw, dh = pygame.display.get_desktop_sizes()[0]
++        if dw >= 1300 and dh >= 780:
++            win = pygame.Window.from_display_module()
++            win.size = (SW * 2, SH * 2)
++            win.position = pygame.WINDOWPOS_CENTERED
++    except (AttributeError, IndexError, pygame.error):
++        pass
++    try:
++        pygame.display.set_icon(make_icon())
++    except pygame.error:
++        pass
++    clean_temp()
++    E.AU = Audio()
++    load_settings()
++    start = None
++    mp3 = None
++    for arg in sys.argv[1:]:
++        if arg.startswith('--mp3'):
++            mp3 = int(arg.split('=')[1]) if '=' in arg else -1
++        if arg.startswith('--part='):
++            start = int(arg.split('=')[1])
++        elif arg == '--vi':
++            G.lang = 'vi'
++    if sys.platform == 'emscripten':  # browser: the same switches from the address, e.g. #part=4 or #mp3
++        import web as WEB
++        try:
++            tag = str(WEB.window().location.hash or '').lstrip('#')
++        except Exception:
++            tag = ''
++        if tag.startswith('part='):
++            try:
++                start = int(tag.split('=')[1])
++            except ValueError:
++                pass
++        elif tag == 'mp3':
++            mp3 = -1
++    spawn(flow(start, mp3))
++    clock = pygame.time.Clock()
++    while not G.quit:
++        dt = min(0.05, clock.tick(60) / 1000)
++        for e in pygame.event.get():
++            handle_event(e)
++        update(dt)
++        if G.restart:  # pause menu: drop the running chapter and show the title again
++            back_to_title()
++        render(screen, dt)
++        if display is not None and screen is not display:
++            pygame.transform.scale(screen, display.get_size(), display)
++        pygame.display.flip()
++        await asyncio.sleep(0)  # hand the frame back to the browser
++    if hasattr(G.scene, 'stop'):
++        G.scene.stop()  # closes a playing video and deletes its temp audio
++    save_settings()
++    pygame.quit()
++
++
++def back_to_title():
++    G.restart = False
++    if hasattr(G.scene, 'stop'):
++        G.scene.stop()
++    E.TASKS.clear()
++    G.tweens.clear()
++    reset_fx()
++    G.scene = None
++    G.hud['show'] = False
++    G.fade['a'] = 1.0
++    G.fade['col'] = '#000'
++    E.AU.stop_music(True)
++    E.AU.rain(False)
++    spawn(flow())
++
++
++def clean_temp():
++    """Remove soundtrack WAVs left behind if the game was killed mid-song."""
++    import glob
++    import tempfile
++    for f in glob.glob(os.path.join(tempfile.gettempdir(), 'theone_*.wav')):
++        try:
++            os.remove(f)
++        except OSError:
++            pass
++
++
++if __name__ == '__main__':
++    asyncio.run(main())
