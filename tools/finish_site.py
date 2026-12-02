@@ -13,8 +13,12 @@ BUILD = os.path.join(ROOT, "game", "build", "web")
 DOCS = os.path.join(ROOT, "docs")
 
 os.makedirs(DOCS, exist_ok=True)
-for name in ("game.tar.gz", "game.apk", "favicon.png"):
+for name in ("game.tar.gz", "game.apk"):
     shutil.copy2(os.path.join(BUILD, name), os.path.join(DOCS, name))
+# The game's own icon (her lotus pocket watch, drawn by make_icon() in main.py) instead of pygbag's.
+TOOLS = os.path.join(ROOT, "tools")
+shutil.copy2(os.path.join(TOOLS, "icon-64.png"), os.path.join(DOCS, "favicon.png"))
+shutil.copy2(os.path.join(TOOLS, "icon-192.png"), os.path.join(DOCS, "icon-192.png"))
 
 page = open(os.path.join(BUILD, "index.html"), encoding="utf-8").read()
 style = """<style>
@@ -30,6 +34,12 @@ style = """<style>
 if "Keep the game at 16:9" not in page:
     page = page.replace("</head>", style + "</head>", 1)
 page = page.replace('<html lang="en-us">', '<html lang="vi">', 1)
+page = page.replace(
+    '<link rel="icon" type="image/png" href="favicon.png" sizes="16x16">',
+    '<link rel="icon" type="image/png" href="favicon.png" sizes="64x64">\n'
+    '    <link rel="apple-touch-icon" href="icon-192.png">',
+    1,
+)
 open(os.path.join(DOCS, "index.html"), "w", encoding="utf-8", newline="").write(page)
 open(os.path.join(DOCS, ".nojekyll"), "w").close()
 print("docs ready:", sorted(os.listdir(DOCS)))
